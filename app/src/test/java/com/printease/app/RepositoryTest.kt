@@ -191,6 +191,30 @@ class RepositoryTest {
     }
 
     @Test
+    fun customerPickupCodeIsStableAndPaymentRecordsTheAmountOnce() = runBlocking {
+        val client = Session("pickup-test-customer", "Alex", "alex@example.test", false)
+        val staff = Session("pickup-test-staff", "Shop", "shop@example.test", true)
+        val pickup = NativePickup(context)
+        val id = "pickup-${java.util.UUID.randomUUID()}"
+        val code = pickup.code(client, "orders", id)
+        assertEquals(8, code.length)
+        assertEquals(code, NativePickup(context).code(client, "orders", id))
+        val wrong = (if (code[0] == 'A') "B" else "A") + code.drop(1)
+        assertTrue(
+            runCatching { pickup.verify(staff, "orders", id, wrong, null) { fail() } }.isFailure
+        )
+        var verified = false
+        pickup.verify(staff, "orders", id, code.lowercase(), null) { verified = true }
+        assertTrue(verified)
+        pickup.recordPayment(staff, "orders", id, 42)
+        val record = pickup.payments("orders", id).first()
+        assertEquals(42L, record?.amount)
+        pickup.recordPayment(staff, "orders", id, 42)
+        assertEquals(record, pickup.payments("orders", id).first())
+        assertTrue(runCatching { pickup.recordPayment(staff, "orders", id, 43) }.isFailure)
+    }
+
+    @Test
     fun serviceDeskRestoresBothFilesAndTracksUnreadAndQuoteRevisions() = runBlocking {
         val customer = Session("desk-test-customer", "Customer", "customer@example.test", false)
         val staff = Session("desk-test-staff", "Shop", "shop@example.test", true)

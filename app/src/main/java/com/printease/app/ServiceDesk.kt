@@ -139,13 +139,13 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
             }
         }
 
-    fun messages(parent: String, id: String): Flow<List<DeskMessage>> =
+    fun messages(parent: String, id: String, count: Long = 100): Flow<List<DeskMessage>> =
         if (BuildConfig.DEMO)
             changes.map {
                 localRows("message/$parent/$id/")
                     .map { (key, map) -> message(key, map) }
                     .sortedBy { it.createdAt }
-                    .takeLast(100)
+                    .takeLast(count.toInt() + 1)
             }
         else
             firestore
@@ -153,7 +153,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                 .document(id)
                 .collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(100)
+                .limit(count + 1)
                 .watch()
                 .map { docs ->
                     docs.asReversed().mapNotNull { doc ->
@@ -343,6 +343,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
         sides: String,
         design: PdfFile?,
         back: PdfFile? = null,
+        onProgress: (String, Float) -> Unit = { _, _ -> },
     ) {
         require(!session.admin && service in shopServices)
         require(quantity in 1..1000) { "Enter a quantity from 1 to 1000." }
@@ -380,14 +381,23 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                     )
                 else emptyMap()
         suspend fun upload(pdf: PdfFile, target: String) {
+            onProgress(pdf.name, 0f)
             if (BuildConfig.DEMO)
                 withContext(Dispatchers.IO) {
                     File(pdf.path).copyTo(documents.file(target), overwrite = true)
                 }
-            else HostedDocuments.upload(pdf, {}, session.uid, id)
+            else
+                HostedDocuments.upload(
+                    pdf,
+                    { progress -> onProgress(pdf.name, progress) },
+                    session.uid,
+                    id,
+                )
+            onProgress(pdf.name, 1f)
         }
         if (design != null) upload(design, id)
         if (data.containsKey("designBack") && back != null) upload(back, "$id-back")
+        onProgress("", 1f)
         if (BuildConfig.DEMO) saveLocal("request/$id", data)
         else {
             checkNotNull(ref)

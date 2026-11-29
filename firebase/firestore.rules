@@ -149,7 +149,7 @@ service cloud.firestore {
     }
     // A permitted read of this fixed path lets clients detect the published rule version.
     match /capabilities/{capability} {
-      allow get: if signedIn() && capability in ['print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2'];
+      allow get: if signedIn() && capability in ['print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2','pickup-v1'];
     }
     function validOrder(d,orderId) {
       // All required fields are accessed below; a missing field rejects the write.
@@ -190,6 +190,7 @@ service cloud.firestore {
           ? (!request.resource.data.keys().hasAny(['completedAt']) || recent(request.resource.data.completedAt))
           : request.resource.data.get('completedAt',null) == resource.data.get('completedAt',null))
         && validTransition(resource.data.status, request.resource.data.status)
+        && (request.resource.data.status != 'Completed' || verifiedPickup('orders',orderId))
         && (request.resource.data.status != 'Ready for Pickup'
           || !resource.data.keys().hasAny(['printedFiles'])
           || resource.data.printedFiles.size() == resource.data.get('attachments',[]).size() + 1)
@@ -243,6 +244,47 @@ service cloud.firestore {
     function threadAccess(parent, id) {
       return signedIn() && (parent == 'orders' || parent == 'serviceRequests')
         && participant(get(/databases/$(database)/documents/$(parent)/$(id)).data.ownerId);
+    }
+    function verifiedPickup(parent, id) {
+      return getAfter(/databases/$(database)/documents/$(parent)/$(id)/pickup/proof).data.verifiedAt == request.time;
+    }
+    function readyForPickup(parent, status) {
+      return parent == 'orders' && status == 'Ready for Pickup'
+        || parent == 'serviceRequests' && status == 'Ready for pickup';
+    }
+    match /{parent}/{id}/pickup/{record} {
+      function validParent() { return parent in ['orders','serviceRequests']; }
+      function requestBefore() {
+        return get(/databases/$(database)/documents/$(parent)/$(id)).data;
+      }
+      function requestAfter() {
+        return getAfter(/databases/$(database)/documents/$(parent)/$(id)).data;
+      }
+      function validPickupCode(code) {
+        return code is string && code.matches('^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$');
+      }
+
+      // The customer sees the code. The shop learns whether it matches during collection.
+      allow get: if signedIn() && validParent()
+        && (record == 'secret' && requestBefore().ownerId == request.auth.uid
+          || record == 'payment' && participant(requestBefore().ownerId));
+      allow create: if signedIn() && validParent()
+        && (record == 'secret' && requestBefore().ownerId == request.auth.uid
+          && readyForPickup(parent, requestBefore().status)
+          && request.resource.data.keys().hasOnly(['code'])
+          && validPickupCode(request.resource.data.code)
+        || record == 'proof' && admin()
+          && readyForPickup(parent, requestBefore().status) && requestAfter().status == 'Completed'
+          && request.resource.data.keys().hasOnly(['code','verifiedAt','staffId'])
+          && request.resource.data.verifiedAt == request.time
+          && request.resource.data.staffId == request.auth.uid
+          && validPickupCode(request.resource.data.code)
+          && request.resource.data.code == get(/databases/$(database)/documents/$(parent)/$(id)/pickup/secret).data.code
+        || record == 'payment' && admin() && requestAfter().status == 'Completed'
+          && request.resource.data.keys().hasOnly(['amount','paidAt','staffId'])
+          && request.resource.data.paidAt == request.time && request.resource.data.staffId == request.auth.uid
+          && request.resource.data.amount is int
+          && request.resource.data.amount > 0 && request.resource.data.amount <= 200000000);
     }
     match /{parent}/{id}/messages/{messageId} {
       allow read: if threadAccess(parent, id);
@@ -336,6 +378,7 @@ service cloud.firestore {
       allow update: if participant(resource.data.ownerId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','quote','pickup','quoteDetails','updatedAt','version'])
         && request.resource.data.updatedAt == request.time && request.resource.data.version == resource.data.version + 1
+        && (request.resource.data.status != 'Completed' || verifiedPickup('serviceRequests',id))
         && (admin() && (quoteChange(resource.data, request.resource.data) || progressChange(resource.data, request.resource.data))
           || !admin() && sameQuote(resource.data, request.resource.data)
             && ((resource.data.status == 'Quoted' && request.resource.data.status in ['Approved','Declined'])

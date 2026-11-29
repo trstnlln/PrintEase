@@ -99,6 +99,17 @@ fun PrintEase(
     }
     val session = state.session
     val selectedService by model.selectedService.collectAsStateWithLifecycle()
+    val historical by model.historicalOrder.collectAsStateWithLifecycle()
+    val historyId = historical?.id?.takeIf { it == selected }
+    var securePickup by remember(session?.uid) { mutableStateOf(BuildConfig.DEMO) }
+    LaunchedEffect(session?.uid) { if (session != null) securePickup = model.pickup.enabled() }
+    LaunchedEffect(session?.uid, historyId) {
+        if (!BuildConfig.DEMO && session != null && historyId != null)
+            model.orderHistory
+                .observe(historyId)
+                .catch { model.historicalOrder.value = null }
+                .collect { model.historicalOrder.value = it }
+    }
     var deskEnhanced by remember(session?.uid, session?.admin) { mutableStateOf(BuildConfig.DEMO) }
     var deskAlerts by
         remember(session?.uid, session?.admin) { mutableStateOf(emptyList<DeskAlert>()) }
@@ -131,6 +142,7 @@ fun PrintEase(
                                     "request" -> "New print request"
                                     "settings" -> "Shop settings"
                                     "services" -> "Service requests"
+                                    "history" -> "Find print orders"
                                     "order-messages" -> "Order messages"
                                     else -> "Order details"
                                 },
@@ -259,6 +271,13 @@ fun PrintEase(
                             model.navigate("home")
                         },
                     )
+                route == "history" ->
+                    OrderHistoryScreen(
+                        model.orderHistory,
+                        session,
+                        state.orders,
+                        model::openHistoryOrder,
+                    )
                 route == "services" ->
                     ServiceRequestsContent(
                         model.serviceDesk,
@@ -269,9 +288,15 @@ fun PrintEase(
                         deskEnhanced,
                         deskAlerts,
                         selectedService,
+                        model.pickup,
+                        securePickup,
                     )
                 route == "order-messages" -> {
-                    val order = state.orders.find { it.id == selected }
+                    val order =
+                        state.orders.find { it.id == selected }
+                            ?: historical?.takeIf {
+                                it.id == selected && (session.admin || it.ownerId == session.uid)
+                            }
                     if (order != null)
                         Column(
                             Modifier.widthIn(max = 700.dp)
@@ -294,7 +319,11 @@ fun PrintEase(
                     else EmptyPanel("Order unavailable", "Return to Orders to open your request.")
                 }
                 route == "detail" -> {
-                    val order = state.orders.find { it.id == selected }
+                    val order =
+                        state.orders.find { it.id == selected }
+                            ?: historical?.takeIf {
+                                it.id == selected && (session.admin || it.ownerId == session.uid)
+                            }
                     if (order != null)
                         OrderDetail(
                             order,
@@ -318,6 +347,22 @@ fun PrintEase(
                             onCleanup = { model.cleanupPdf(order.id) },
                             onSaveFile = { index -> downloadPdf(order, index) },
                             onMessages = { model.navigate("order-messages") },
+                            securePickup = securePickup,
+                            pickupPanel = {
+                                if (securePickup)
+                                    PickupPanel(
+                                        model.pickup,
+                                        session,
+                                        "orders",
+                                        order.id,
+                                        order.status == OrderStatus.Ready,
+                                        order.status == OrderStatus.Completed,
+                                        order.total,
+                                        canEdit = !busy && !state.cached,
+                                    ) {
+                                        model.completeDemoOrder(order.id)
+                                    }
+                            },
                             printToolsAvailable = state.printToolsAvailable,
                             onPrinted = { index, checked ->
                                 model.markPrinted(order.id, index, checked)
@@ -361,6 +406,7 @@ fun PrintEase(
                         onNew = { model.navigate("request") },
                         onOrder = model::openOrder,
                         onServices = model::openServices,
+                        onHistory = { model.navigate("history") },
                         inbox = {
                             if (deskAlerts.isNotEmpty())
                                 Panel(Modifier.fillMaxWidth()) {
@@ -767,6 +813,7 @@ fun Dashboard(
     submittedId: String? = null,
     hasDraft: Boolean = false,
     onServices: (() -> Unit)? = null,
+    onHistory: (() -> Unit)? = null,
     inbox: @Composable () -> Unit = {},
 ) {
     val session = state.session ?: return
@@ -947,6 +994,10 @@ fun Dashboard(
                 }
             }
         }
+        if (!overview || session.admin)
+            onHistory?.let { open ->
+                item { PressOutlinedButton(onClick = open) { Text("Find older orders") } }
+            }
         item { inbox() }
         onServices?.let { open ->
             item {
@@ -1645,6 +1696,8 @@ fun OrderDetail(
     onPrinted: (Int, Boolean) -> Unit = { _, _ -> },
     onSaveFile: (Int) -> Unit = {},
     onMessages: (() -> Unit)? = null,
+    securePickup: Boolean = false,
+    pickupPanel: @Composable () -> Unit = {},
 ) {
     val checklistActive = admin && printToolsAvailable && order.status == OrderStatus.Printing
     val checkedAll = order.printedFiles.size == order.attachments.size + 1
@@ -1662,6 +1715,7 @@ fun OrderDetail(
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        pickupPanel()
         onMessages?.let { open ->
             PressOutlinedButton(
                 onClick = open,
@@ -1700,7 +1754,13 @@ fun OrderDetail(
             if (order.note.isNotBlank())
                 Text("Shop note: ${order.note}", color = MaterialTheme.colorScheme.error)
         }
-        PickupSummary(order, admin, busy || cached) { estimateDialog = true }
+        PickupSummary(
+            order,
+            admin,
+            busy || cached,
+            onEstimate = { estimateDialog = true },
+            showLegacyCode = !securePickup,
+        )
         if (order.status !in listOf(OrderStatus.Rejected, OrderStatus.Cancelled))
             Panel(Modifier.fillMaxWidth()) {
                 Text("From upload to pickup", style = MaterialTheme.typography.titleLarge)
@@ -1934,6 +1994,7 @@ fun OrderDetail(
                     .filter {
                         order.status.canMoveTo(it) &&
                             it != OrderStatus.Cancelled &&
+                            (!securePickup || it != OrderStatus.Completed) &&
                             (it != OrderStatus.Accepted || order.canAccept)
                     }
                     .forEach { next ->

@@ -5,6 +5,8 @@ import { addons, MAX_QUOTE } from "./review.mjs";
 import { firebaseConfig } from "./config.mjs";
 import { defaults, estimate, pesos, escapeHtml as e, errorMessage, validateOptions, MAX_BYTES, MAX_FILE_MB, defaultShop, validateShop, parsePageRanges, rangeText, pageLabel, collectionCode, terminal } from "./model.mjs";
 import { authView, shell, dashboard, requestView, detailView, accountView, settingsView, icon } from "./view.mjs";
+import { PickupDesk, pickupCard, validPickupCode } from "./pickup.mjs";
+import { OrderHistory, historyView } from "./history.mjs";
 import { ServiceDesk, serviceView, inboxView, adminPriorities } from "./service-desk.mjs";
 import * as db from "./db.mjs";
 import { mountPreviewPages } from "./pdf-preview.mjs";
@@ -18,6 +20,9 @@ class PrintEase {
     this.root = root;
     this.s = { mode: demo ? "demo" : readMode(), session: null, orders: [], settings: defaultShop(), reviewAvailable: false, paperSizesAvailable: false, printToolsAvailable: false, submitted: null, queueStatus: null, settingsError: null, shopEdit: null, ready: false, cached: false, syncError: null, busy: false, progress: 0, route: "home", selected: "", filter: "All", search: "", online: navigator.onLine, auth: { register: false, name: "", email: "", password: "", visible: false }, draft: freshDraft(), requestError: null, draftWarning: null, fileReading: false, push:{supported:false,enabled:false,message:null} };
     this.services = new ServiceDesk(() => this.render());
+    this.pickup = new PickupDesk(() => this.render());
+    this.history = new OrderHistory();
+    this.baseOrders = [];
     this.retentionTimer = setInterval(() => this.s.online && this.services.runRetention(this.s.settings), 15 * 60000);
     this.deskVisibility = () => {
       this.services.markRead();
@@ -63,6 +68,8 @@ class PrintEase {
   async setBackend(mode) {
     this.preparation?.abort();
     this.backend?.close();
+    this.history.reset();
+    this.baseOrders = [];
     const generation = ++this.generation;
     this.closeModal();
     this.s = { ...this.s, mode, session: null, orders: [], settings: defaultShop(), reviewAvailable: false, paperSizesAvailable: false, printToolsAvailable: false, submitted: null, queueStatus: null, settingsError: null, shopEdit: null, ready: false, syncError: null, route: "home", draft: freshDraft(), auth: { ...this.s.auth, password: "" } };
@@ -75,7 +82,9 @@ class PrintEase {
       if (generation !== this.generation) return;
       const old = this.s.session;
       const newlyReady = old?.uid === snapshot.session?.uid && this.s.orders.some((o) => o.status !== "Ready for Pickup" && snapshot.orders.some((n) => n.id === o.id && n.status === "Ready for Pickup"));
-      this.s = { ...this.s, ...snapshot };
+      if (old?.uid !== snapshot.session?.uid || old?.admin !== snapshot.session?.admin) this.history.reset();
+      this.baseOrders = snapshot.orders ?? [];
+      this.s = { ...this.s, ...snapshot, orders: this.history.combined(this.baseOrders) };
       if (old?.uid !== snapshot.session?.uid) {
         this.s.push={...this.s.push,syncing:true};
         reconcilePushUser(snapshot.session?.uid).then(value=>{if(generation===this.generation){this.s.push={...value,message:null};this.render();}}).catch(()=>{});
@@ -113,7 +122,7 @@ class PrintEase {
   routeFromHash() {
     const hash = location.hash.slice(1);
     const [route, id] = hash.split("/");
-    this.s.route = ["home", "orders", "account", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages"].includes(route) ? route : "home";
+    this.s.route = ["home", "orders", "account", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "history"].includes(route) ? route : "home";
     if (["detail", "service-detail", "order-messages"].includes(route)) {
       try {
         this.s.selected = decodeURIComponent(id || "");
@@ -147,6 +156,13 @@ class PrintEase {
     const s = this.s;
     this.services.syncAccount(s, this.backend);
     this.services.sync(s, this.backend);
+    this.history.watch(s, this.backend, this.baseOrders, () => {
+      this.s.orders = this.history.combined(this.baseOrders);
+      this.render();
+    });
+    this.pickup.sync(s, this.backend, this.services);
+    s.securePickup = this.pickup.available || this.pickup.checking;
+    const collectionCard = pickupCard(this.pickup, s);
     const retentionKey = s.session?.admin && this.services.enhanced && s.online ? [s.session.uid, s.settings?.retentionDays].join("/") : "";
     if (this.retentionKey !== retentionKey) {
       this.retentionKey = retentionKey;
@@ -156,7 +172,7 @@ class PrintEase {
     const oldThread = this.root.querySelector(".service-messages");
     const threadScroll = oldThread && oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop > 24 ? oldThread.scrollTop : null;
     const servicesWereOpen = this.root.querySelector(".shop-services[open]") !== null;
-    this.root.innerHTML = s.session ? shell(s, isService ? serviceView(s, this.services) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s) : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services))) : authView(s);
+    this.root.innerHTML = s.session ? shell(s, isService ? serviceView(s, this.services, collectionCard) : s.route === "history" ? historyView(s, this.history) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s) + collectionCard : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services))) : authView(s);
     const thread = this.root.querySelector(".service-messages");
     if (thread) thread.scrollTop = threadScroll ?? thread.scrollHeight;
     const services = this.root.querySelector(".shop-services");
@@ -241,6 +257,10 @@ class PrintEase {
         return this.action(() => this.services.download(node.dataset.side));
       case "service-update": {
         const next = node.dataset.next;
+        if (next === "progress" && this.services.request?.status === "Ready for pickup") {
+          if (this.pickup.checking) return this.toast("Checking pickup settings. Try again in a moment.");
+          if (this.pickup.available) return this.openPickup("serviceRequests", this.services.request);
+        }
         const version = Number(node.dataset.version);
         const update = () => this.updateService(next, version);
         if (next === "Cancelled") return this.confirm("Cancel this service request?", "The shop will see that you cancelled.", "Cancel request", update);
@@ -405,8 +425,41 @@ class PrintEase {
       case "estimate-clear": {
         const id=node.dataset.id;this.closeModal();return this.action(async()=>{await this.backend.setPickupTime(id,null);this.toast('Pickup estimate cleared.');});
       }
+      case "pickup-retry":
+        this.pickup.detail = null;
+        return this.render();
+      case "pickup-payment": {
+        const request = this.pickup.request;
+        if (!request || !this.s.session?.admin) return;
+        const amount = this.pickup.kind === "serviceRequests" ? request.quote : request.review?.quote ?? request.estimatedCost;
+        this.openModal(`<form id="pickup-payment-form" class="dialog-content stack"><h2>Record counter payment</h2>
+          <p>Enter the amount already received from the customer.</p><label>Amount received (₱)<input type="number" name="amount" min="1" max="200000000" value="${e(amount || "")}" required></label>
+          <div class="dialog-actions"><button type="button" class="button outline" data-action="close-modal">Go back</button><button class="button">Record payment</button></div></form>`);
+        this.modal.paymentKey = this.pickup.kind + "/" + request.id;
+        return;
+      }
+      case "history-more":
+        return this.loadHistory(true);
+      case "messages-more":
+        return this.action(async () => {
+          const previous = this.root.querySelector(".service-messages");
+          const height = previous?.scrollHeight ?? 0;
+          const position = previous?.scrollTop ?? 0;
+          await this.services.loadOlderMessages();
+          window.requestAnimationFrame(() => {
+            const thread = this.root.querySelector(".service-messages");
+            if (thread) thread.scrollTop = position + thread.scrollHeight - height;
+          });
+        });
       case "collect-confirm": {
         const id=node.dataset.id,code=document.getElementById('collection-code')?.value||'';
+        const modern = this.modal?.pickupRequest;
+        if (modern) return this.action(async () => {
+          await this.pickup.verify(modern.kind, modern.request, code, () =>
+            modern.kind === "orders" ? this.backend.transition(id, "Completed") : this.services.update("progress", modern.request.version));
+          this.closeModal();
+          this.toast("Collection verified. The request is complete.");
+        });
         if(code.replace(/[^A-Za-z0-9]/g,'').toUpperCase()!==collectionCode(id))return;
         this.closeModal();return this.action(async()=>{await this.backend.transition(id,'Completed');this.toast('Collection verified. The request is complete.');});
       }
@@ -463,6 +516,13 @@ class PrintEase {
     const target = event.target;
     if (!target || target.disabled) return;
     const id = target.id;
+    if (["history-id","history-from","history-until"].includes(id)) {
+      this.history.filters[id.slice(8)] = target.value;
+      this.history.cursor = null;
+      const more = this.root.querySelector('[data-action="history-more"]');
+      if (more) more.disabled = true;
+      return;
+    }
     const serviceFields = { "service-choice": "service", "service-quantity": "quantity", "service-details": "details", "service-size": "size", "service-sides": "sides" };
     if (serviceFields[id]) {
       this.services.form[serviceFields[id]] = target.value;
@@ -516,7 +576,8 @@ class PrintEase {
     }
     if(id==='collection-code'){
       const confirm=document.querySelector('[data-action="collect-confirm"]');
-      if(confirm)confirm.disabled=target.value.replace(/[^A-Za-z0-9]/g,'').toUpperCase()!==collectionCode(confirm.dataset.id);
+      if(confirm)confirm.disabled = this.modal?.pickupRequest ? !validPickupCode(target.value) :
+        target.value.replace(/[^A-Za-z0-9]/g,'').toUpperCase() !== collectionCode(confirm.dataset.id);
       return;
     }
     if(id==='pickup-minutes'){
@@ -621,8 +682,36 @@ class PrintEase {
     }
   }
 
+  loadHistory(append = false) {
+    return this.action(async () => {
+      await this.history.search(this.s, this.backend, append);
+      this.s.orders = this.history.combined(this.baseOrders);
+    });
+  }
+
+  openPickup(kind, request) {
+    this.openModal(`<div class="dialog-content stack"><h2>Verify collection</h2><p>Ask the customer for the eight-character pickup code shown on their request.</p>
+      <label>Pickup code<input id="collection-code" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <div class="dialog-actions"><button class="button outline" data-action="close-modal">Go back</button><button class="button" data-action="collect-confirm" data-id="${e(request.id)}" disabled>Confirm collection</button></div></div>`);
+    this.modal.pickupRequest = { kind, request };
+  }
+
   async onSubmit(event) {
     const serviceForm = event.target;
+    if (serviceForm.id === "history-search") {
+      event.preventDefault();
+      return this.loadHistory();
+    }
+    if (serviceForm.id === "pickup-payment-form") {
+      event.preventDefault();
+      const amount = serviceForm.elements.namedItem("amount").valueAsNumber;
+      if (this.modal?.paymentKey !== this.pickup.kind + "/" + this.pickup.request?.id) return;
+      return this.action(async () => {
+        await this.pickup.recordPayment(amount);
+        this.closeModal();
+        this.toast("Counter payment recorded.");
+      });
+    }
     if (["service-request-form", "service-message-form", "service-quote-form"].includes(serviceForm.id)) {
       event.preventDefault();
       if (this.s.busy) return;
@@ -987,6 +1076,8 @@ class PrintEase {
     if (!order) return;
     if (next === "Ready for Pickup" && this.s.printToolsAvailable && order.printedFiles?.length !== (order.attachments?.length ?? 0) + 1) return this.toast("Mark each file printed before pickup.");
     if(next==='Completed'){
+      if (this.pickup.checking) return this.toast("Checking pickup settings. Try again in a moment.");
+      if (this.pickup.available) return this.openPickup("orders", order);
       this.openModal(`<div class="dialog-content stack"><h2>Verify collection</h2><p class="small">Ask the customer for the six-character code shown on their request before handing over the prints.</p><label>Collection code<input id="collection-code" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Enter student’s code"></label><div class="dialog-actions"><button class="button outline" data-action="close-modal">Go back</button><button class="button" data-action="collect-confirm" data-id="${e(order.id)}" disabled>Confirm collection</button></div></div>`);return;
     }
 
@@ -1209,6 +1300,8 @@ class PrintEase {
   }
   close() {
     this.services.stop();
+    this.pickup.stop();
+    this.history.reset();
     this.services.stopAccount?.();
     clearInterval(this.retentionTimer);
     document.removeEventListener("visibilitychange", this.deskVisibility);

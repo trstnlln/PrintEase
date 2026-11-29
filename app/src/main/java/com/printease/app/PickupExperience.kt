@@ -16,7 +16,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun PickupSummary(order: PrintOrder, admin: Boolean, busy: Boolean, onEstimate: () -> Unit) {
+fun PickupSummary(
+    order: PrintOrder,
+    admin: Boolean,
+    busy: Boolean,
+    onEstimate: () -> Unit,
+    showLegacyCode: Boolean = true,
+) {
     if (order.status in listOf(OrderStatus.Cancelled, OrderStatus.Rejected)) return
     Panel(Modifier.fillMaxWidth()) {
         Row(
@@ -46,7 +52,7 @@ fun PickupSummary(order: PrintOrder, admin: Boolean, busy: Boolean, onEstimate: 
                 )
             }
         }
-        if (!admin && order.status.active) {
+        if (showLegacyCode && !admin && order.status.active) {
             HorizontalDivider()
             Text("Your collection code", style = MaterialTheme.typography.titleMedium)
             Text(

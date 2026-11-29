@@ -39,6 +39,9 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
  const validRequestId = /^[A-Za-z0-9_-]{1,128}$/;
  const validHash = /^[a-f0-9]{64}$/;
  const scopedKey = (owner, id, hash) => `hosted/${owner}/${id}/${hash}.pdf`;
+ const quarantineKey = key => 'quarantine/' + key;
+ const scopedPdfPattern = /^hosted\/([^/]+)\/([A-Za-z0-9_-]{1,128})\/[a-f0-9]{64}[.]pdf$/;
+ const week = 7 * 86400000;
 
  async function removeCompletedPdf(user, env, id, kind = 'orders', scanned = null, configuredDays = null) {
   if (!await administrator(user)) fail(403, 'document/access-denied', 'Only the shop can remove expired PDFs.');
@@ -64,6 +67,9 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
    fail(409, 'document/ineligible', 'This PDF has not reached the shop’s retention period.');
   }
   const prefix = `hosted/${owner}/${id}/`;
+  const held = await env.BUCKET.list({ prefix: quarantineKey(prefix), limit: 100 });
+  if (held.objects.length) await env.BUCKET.delete(held.objects.map(object => object.key));
+  if (held.truncated) return json({ removed: false });
   const files = await env.BUCKET.list({ prefix, limit: 100 });
   const older = files.objects.filter(object => object.key !== key).map(object => object.key);
   if (older.length) await env.BUCKET.delete(older);
@@ -80,11 +86,45 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   return json({ removed: true });
  }
 
+ async function sweepOrphans(user, env, kind, cursor) {
+  const quarantine = kind === 'orphan-quarantine';
+  const prefix = quarantine ? 'quarantine/hosted/' : 'hosted/';
+  if (cursor && cursor.length > 4096) fail(400, 'document/invalid-query', 'Invalid retention cursor.');
+  const page = await env.BUCKET.list({ prefix, cursor: cursor || undefined, limit: 24 });
+  let moved = 0, removed = 0;
+  for (const item of page.objects) {
+   const primary = quarantine ? item.key.slice('quarantine/'.length) : item.key;
+   const match = scopedPdfPattern.exec(primary);
+   const uploaded = new Date(item.uploaded).getTime();
+   if (!match || !Number.isFinite(uploaded) || uploaded + week > now()) continue;
+   const id = match[2];
+   const kind = /^service-[a-f0-9-]{36}$/.test(id) ? 'serviceRequests' : 'orders';
+   const { response } = await firestore(user, kind + '/' + id);
+   if (response.status !== 404) continue;
+   if (quarantine) {
+    await env.BUCKET.delete(item.key);
+    removed++;
+   } else {
+    const object = await env.BUCKET.get(primary);
+    if (!object || object.etag !== item.etag) continue;
+    await env.BUCKET.put(quarantineKey(primary), object.body, {
+     httpMetadata: object.httpMetadata,
+     customMetadata: object.customMetadata,
+     onlyIf: { etagDoesNotMatch: '*' },
+    });
+    await env.BUCKET.delete(primary);
+    moved++;
+   }
+  }
+  return json({ moved, removed, next: page.truncated ? page.cursor : null });
+ }
+
  async function sweepExpired(user, env, request) {
   if (!await administrator(user)) fail(403, 'document/access-denied', 'Only the shop can remove expired PDFs.');
   const query = new URL(request.url).searchParams;
   const kind = query.get('kind');
   const cursor = query.get('after');
+  if (['orphan-uploads','orphan-quarantine'].includes(kind)) return sweepOrphans(user, env, kind, cursor);
   if (!['orders','serviceRequests'].includes(kind) || (cursor && !validRequestId.test(cursor))) {
    fail(400, 'document/invalid-query', 'Invalid retention request.');
   }
@@ -171,7 +211,8 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   return bytes;
  }
  async function download(env,key){
-  const object=await env.BUCKET.get(key);if(!object)fail(404,'document/not-found','The PDF is unavailable. Keep the request ID and contact the shop.');
+  const object = await env.BUCKET.get(key) ?? (scopedPdfPattern.test(key) ? await env.BUCKET.get(quarantineKey(key)) : null);
+  if(!object)fail(404,'document/not-found','The PDF is unavailable. Keep the request ID and contact the shop.');
   return new Response(object.body,{headers:{'Content-Type':'application/pdf','Content-Disposition':'inline; filename="PrintEase-document.pdf"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
  }
  async function api(request,env,path){

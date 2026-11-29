@@ -1,4 +1,4 @@
-import { collection, doc, getDocFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, where } from "firebase/firestore";
+import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter, where } from "firebase/firestore";
 import * as demo from "./db.mjs";
 import { escapeHtml as e, MAX_FILE_MB, pesos } from "./model.mjs";
 
@@ -134,19 +134,32 @@ export class ServiceDesk {
   }
 
   async runRetention(settings) {
-    if (!this.enhanced || this.local || !this.session?.admin || ![7,14,30].includes(settings?.retentionDays) || this.cleaning) return;
+    if (!this.enhanced || this.local || !this.session?.admin || this.cleaning) return;
     const user = this.backend.auth.currentUser;
     const documents = this.backend.documents;
     if (!user || user.uid !== this.session.uid) return;
     this.cleaning = true;
     try {
-      for (const kind of ["orders","serviceRequests"]) {
+      const sweep = async kind => {
         let after = null;
         do {
-          if (this.backend.auth.currentUser?.uid !== user.uid || !this.session?.admin) return;
+          if (this.backend.auth.currentUser?.uid !== user.uid || !this.session?.admin) return false;
           const result = await documents.sweepRetention(user, kind, after);
           after = result.next;
         } while (after);
+        return true;
+      };
+      if ([7,14,30].includes(settings?.retentionDays)) {
+        if (!await sweep("orders") || !await sweep("serviceRequests")) return;
+      }
+      const key = "printease-orphan-sweep";
+      let last = this.lastOrphanSweep || 0;
+      try { last = Math.max(last, Number(localStorage.getItem(key)) || 0); } catch {}
+      if (Date.now() - last >= 12 * 3600000) {
+        if (await sweep("orphan-quarantine") && await sweep("orphan-uploads")) {
+          this.lastOrphanSweep = Date.now();
+          try { localStorage.setItem(key, this.lastOrphanSweep); } catch {}
+        }
       }
     } catch { /* After a connection failure the next pass retries the same records. */ }
     finally { this.cleaning = false; }
@@ -198,6 +211,11 @@ export class ServiceDesk {
     this.id = active ? id : "";
     this.rows = [];
     this.messages = [];
+    this.older = [];
+    this.messageCursor = null;
+    this.hasOlderMessages = false;
+    this.demoMessageLimit = 100;
+    this.submitStage = null;
     this.threadVerified = this.local;
     this.request = null;
     this.error = "";
@@ -241,7 +259,9 @@ export class ServiceDesk {
           return;
         }
         this.rows = rows.filter(item => item.id.startsWith("service-") && item.ownerId && (session.admin || item.ownerId === session.uid)).sort(newest);
-        this.messages = rows.filter(item => item.thread === kind + "/" + id).sort((a, b) => a.createdAt - b.createdAt);
+        const messages = rows.filter(item => item.thread === kind + "/" + id).sort((a, b) => a.createdAt - b.createdAt);
+        this.hasOlderMessages = messages.length > this.demoMessageLimit;
+        this.messages = messages.slice(-this.demoMessageLimit);
         this.request = request ?? null;
         this.loading = false;
         this.markRead();
@@ -264,15 +284,37 @@ export class ServiceDesk {
           this.loading = false;
         }), error));
       }
-      unsub.push(onSnapshot(query(collection(db, kind, id, "messages"), orderBy("createdAt", "desc"), limit(100)), { includeMetadataChanges: true }, handle(snapshot => {
+      this.messageSource = query(collection(db, kind, id, "messages"), orderBy("createdAt", "desc"));
+      unsub.push(onSnapshot(query(this.messageSource, limit(101)), { includeMetadataChanges: true }, handle(snapshot => {
         if (!this.threadVerified && snapshot.metadata.fromCache) return;
         this.threadVerified = true;
-        this.messages = snapshot.docs.map(record).reverse();
+        const latest = snapshot.docs.slice(0, 100).map(record).reverse();
+        if (!this.older.length) {
+          this.messageCursor = snapshot.docs[99] ?? null;
+          this.hasOlderMessages = snapshot.size > 100;
+        } else this.older = mergeMessages(this.older, this.messages);
+        this.messages = mergeMessages(this.older, latest);
         if (kind === "orders") this.loading = false;
         this.markRead();
       }), error));
     }
     this.stop = () => unsub.forEach(stop => stop());
+  }
+
+  async loadOlderMessages() {
+    if (!this.hasOlderMessages) return;
+    if (this.local) {
+      this.demoMessageLimit += 100;
+      await this.reloadDemo();
+      return;
+    }
+    const key = this.key;
+    const snapshot = await getDocsFromServer(query(this.messageSource, startAfter(this.messageCursor), limit(101)));
+    if (key !== this.key) return;
+    this.older = mergeMessages(this.older, snapshot.docs.slice(0, 100).map(record));
+    this.messages = mergeMessages(this.older, this.messages);
+    this.messageCursor = snapshot.docs[99] ?? null;
+    this.hasOlderMessages = snapshot.size > 100;
   }
 
   prepareDesign(file) {
@@ -311,36 +353,57 @@ export class ServiceDesk {
       await demo.remove("settings", draftKey).catch(() => {});
       return id;
     }
+    const current = this.key;
+    const stage = (label, name, percent = null) => {
+      if (this.key !== current) return;
+      this.submitStage = { label, name, percent };
+      this.refresh();
+    };
     const upload = async (file, side) => {
       if (!file) return null;
+      stage("Preparing", file.name);
       const prepared = await this.prepareDesign(file);
       const fileName = prepared.pdf.name.slice(0, 255);
       if (local) await demo.put("files", { id: designKey(id, side), file: prepared.file });
       else {
         const user = backend.auth.currentUser;
         if (user?.uid !== session.uid) throw new Error("Your account changed. Sign in and open your draft again.");
-        await backend.documents.upload(user, prepared, () => {}, id);
+        stage("Uploading", file.name, 0);
+        let reported = -1;
+        await backend.documents.upload(user, prepared, ratio => {
+          const percent = Math.round(ratio * 100);
+          if (percent !== reported) stage("Uploading", file.name, percent);
+          reported = percent;
+        }, id);
+        stage("Uploaded", file.name, 100);
       }
       return { fileName, fileHash: prepared.pdf.sha256 };
     };
-    const design = await upload(front, "front");
-    const backAllowed = enhanced && isIdService(fields.service) && fields.sides === "Double-sided";
-    const designBack = backAllowed ? await upload(back, "back") : null;
-    const timestamp = local ? Date.now() : serverTimestamp();
-    const values = {
-      ...fields, ownerId: session.uid, customerName: (session.name || session.email || "Customer").slice(0, 200),
-      status: "Submitted", quote: null, pickup: "", createdAt: timestamp, updatedAt: timestamp, version: 0, design,
-      ...(designBack ? { designBack } : {})
-    };
-    if (local) await demo.put("settings", { id, ...values });
-    else {
-      if (backend.auth.currentUser?.uid !== session.uid) throw new Error("Your account changed. Sign in and open your draft again.");
-      await runTransaction(backend.db, async tx => {
-        if (!(await tx.get(ref)).exists()) tx.set(ref, values);
-      });
+    try {
+      const design = await upload(front, "front");
+      const backAllowed = enhanced && isIdService(fields.service) && fields.sides === "Double-sided";
+      const designBack = backAllowed ? await upload(back, "back") : null;
+      stage("Saving request", "");
+      const timestamp = local ? Date.now() : serverTimestamp();
+      const values = {
+        ...fields, ownerId: session.uid, customerName: (session.name || session.email || "Customer").slice(0, 200),
+        status: "Submitted", quote: null, pickup: "", createdAt: timestamp, updatedAt: timestamp, version: 0, design,
+        ...(designBack ? { designBack } : {})
+      };
+      if (local) await demo.put("settings", { id, ...values });
+      else {
+        if (backend.auth.currentUser?.uid !== session.uid) throw new Error("Your account changed. Sign in and open your draft again.");
+        await runTransaction(backend.db, async tx => {
+          if (!(await tx.get(ref)).exists()) tx.set(ref, values);
+        });
+      }
+      await demo.remove("settings", draftKey).catch(() => {});
+      return id;
+    } catch (error) {
+      throw new Error(`${error.message || "The request could not be saved."} Your draft is saved on this device. Retry to reuse files already uploaded.`, { cause: error });
+    } finally {
+      if (this.key === current) this.submitStage = null;
     }
-    await demo.remove("settings", draftKey).catch(() => {});
-    return id;
   }
 
   activityUpdate(tx, kind, id, ownerId, field) {
@@ -471,6 +534,8 @@ function designPicker(s, desk, side, label) {
     </div>
   </fieldset>`;
 }
+const mergeMessages = (a, b) => [...new Map([...a,...b].map(row => [row.id,row])).values()]
+  .sort((a,b) => millis(a.createdAt) - millis(b.createdAt) || a.id.localeCompare(b.id));
 const record = doc => ({ id: doc.id, ...doc.data({ serverTimestamps: "estimate" }) });
 const millis = value => value?.toMillis?.() ?? value ?? 0;
 const newest = (a, b) => millis(b.updatedAt) - millis(a.updatedAt);
@@ -486,7 +551,8 @@ function thread(s, desk, title) {
   const shop = s.settings?.name?.trim() || "Nano Print Alangilan";
   return `<section class="card stack service-thread"><div><h2>${title}</h2>
     <p class="muted">Visible to the customer and authorized shop staff.</p></div>
-    <ol aria-label="Recent messages" role="log" class="service-messages" tabindex="0">${desk.messages.map(m => `<li class="${m.senderId === s.session.uid ? "own" : ""}"><strong>${e(m.senderRole === "Shop" ? shop : customer)}</strong> <small>${e(date(m.createdAt))}</small><p>${e(m.text)}</p></li>`).join("")}</ol>
+    ${desk.hasOlderMessages ? `<button class="button outline" data-action="messages-more" ${disabled(s)}>Load older messages</button>` : ""}
+    <ol aria-label="Messages" role="log" class="service-messages" tabindex="0">${desk.messages.map(m => `<li class="${m.senderId === s.session.uid ? "own" : ""}"><strong>${e(m.senderRole === "Shop" ? shop : customer)}</strong> <small>${e(date(m.createdAt))}</small><p>${e(m.text)}</p></li>`).join("")}</ol>
     ${!desk.threadVerified ? '<p class="muted">Connecting to messages…</p>' : !desk.messages.length ? '<p class="muted">No messages yet.</p>' : ""}
     <form class="stack" id="service-message-form">
       ${field("service-message", "Message", `<textarea id="service-message" rows="2" maxlength="1000" required ${desk.threadVerified ? disabled(s) : "disabled"}>${e(desk.text)}</textarea>`)}
@@ -494,7 +560,7 @@ function thread(s, desk, title) {
     </form></section>`;
 }
 
-export function serviceView(s, desk) {
+export function serviceView(s, desk, pickup = "") {
   const title = s.route === "service-new" ? "Request a service" : s.route === "order-messages" ? "Order messages" : "Service requests";
   const back = s.route === "order-messages" ? "#detail/" + url(s.selected) : s.route === "services" ? "#home" : "#services";
   const head = `<div class="page-title"><div><a class="text-action" href="${back}">Back</a><h1>${title}</h1></div>
@@ -532,6 +598,9 @@ export function serviceView(s, desk) {
       ${desk.enhanced && isIdService(f.service) && f.sides === "Double-sided" ? designPicker(s, desk, "back", "Back design") : ""}
       <p class="muted">${desk.draftFailure ? "Draft could not be saved. Keep this tab open." : "Draft changes are saved on this device."}</p>
       <button class="button outline" type="button" data-action="service-discard-draft" ${s.busy ? "disabled" : ""}>Discard draft</button>
+      ${desk.submitStage ? `<div class="service-transfer" role="status"><p>${e(desk.submitStage.label)} ${e(desk.submitStage.name)}
+        ${desk.submitStage.percent === null ? "" : `· ${desk.submitStage.percent}%`}</p>
+        ${desk.submitStage.percent === null ? "" : `<progress aria-label="File upload progress" max="100" value="${desk.submitStage.percent}"></progress>`}</div>` : ""}
       <button class="button" ${disabled(s)}>${s.busy ? "Sending…" : "Send request"}</button>
     </form>`;
   }
@@ -559,7 +628,7 @@ export function serviceView(s, desk) {
         <p class="service-instructions">${e(r.pickup)}</p>` : r.status === "Cancelled" ? "" : '<p class="muted">Waiting for the shop to confirm the price and pickup.</p>'}
       ${!staff && r.status === "Quoted" ? `<div class="actions">${change("Approve quote", "Approved", true)}${change("Decline quote", "Declined")}</div>` : ""}
       ${!staff && desk.enhanced && cancelStates.includes(r.status) ? change("Cancel request", "Cancelled") : ""}
-      ${staff && nextStatus[r.status] ? change("Mark " + nextStatus[r.status].toLowerCase(), "progress", true) : ""}
+      ${staff && nextStatus[r.status] ? change(s.securePickup && r.status === "Ready for pickup" ? "Verify collection" : "Mark " + nextStatus[r.status].toLowerCase(), "progress", true) : ""}
     </section>
     ${staff && quoteStates.includes(r.status) ? `<form id="service-quote-form" class="card stack service-form" data-version="${r.version}"><h2>${r.quote ? "Update quote" : "Send a quote"}</h2>
       ${r.status === "Approved" ? '<p class="muted">An updated quote requires customer approval before work starts.</p>' : ""}
@@ -569,6 +638,7 @@ export function serviceView(s, desk) {
         ${field("service-pickup-at", "Pickup date and time (PH time)", `<input id="service-pickup-at" type="datetime-local" required value="${e(quote.pickupAt)}">`)}` : ""}
       ${field("service-pickup", desk.enhanced ? "Pickup instructions" : "Pickup schedule and instructions", `<textarea id="service-pickup" maxlength="250" rows="2" required>${e(quote.pickup)}</textarea>`)}
       <button class="button" ${disabled(s)}>Send quote</button></form>` : ""}
+    ${pickup}
     ${thread(s, desk, staff ? "Message customer" : "Message shop")}
   </div>`;
 }

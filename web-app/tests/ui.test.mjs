@@ -240,12 +240,69 @@ test('pickup estimates are admin-only, survive refresh, and preserve quoted cost
  await app.backend.login(true);const total=app.s.orders.find(o=>o.id==='sample-1042').estimatedCost;await app.backend.setPickupTime('sample-1042',Date.now()+1800000);
  await app.backend.login(false);app.go('detail','sample-1042');assert.match(document.body.textContent,/Estimated ready/);assert.equal(app.s.orders.find(o=>o.id==='sample-1042').estimatedCost,total);
 });
-test('staff handover requires a matching collection code before completing the request',async t=>{
- const app=await setup(t);await app.backend.login(true);await app.backend.transition('sample-1042','Ready for Pickup');app.go('detail','sample-1042');app.status('Completed');
- const input=document.getElementById('collection-code');input.value='wrong';app.onInput({target:input});assert.equal(document.querySelector('[data-action="collect-confirm"]').disabled,true);
- input.value='LE1042';app.onInput({target:input});assert.equal(document.querySelector('[data-action="collect-confirm"]').disabled,false);
- await app.onClick({target:document.querySelector('[data-action="collect-confirm"]'),preventDefault(){}});assert.equal(app.s.orders.find(o=>o.id==='sample-1042').status,'Completed');
+test('a private, one-time pickup code and counter payment appear to their participants', async t => {
+ const app = await setup(t);
+ const click = action => app.onClick({target:document.querySelector(`[data-action="${action}"]`),preventDefault(){}});
+ const settle = async condition => {
+  for (let rounds = 0; rounds < 50 && !condition(); rounds++) await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(condition());
+ };
+ await app.backend.login(true);
+ await app.backend.transition('sample-1042','Ready for Pickup');
+ await app.backend.login(false);
+ app.go('detail','sample-1042');
+ await settle(() => document.querySelector('.pickup-secret'));
+ const code = document.querySelector('.pickup-secret').textContent;
+ assert.match(code, /^[A-Z2-9]{8}$/);
+ assert.equal(document.querySelector('.collection-pass'), null);
+ await app.backend.login(true);
+ app.go('detail','sample-1042');
+ assert.equal(document.querySelector('.pickup-secret'), null);
+ app.status('Completed');
+ const input = document.getElementById('collection-code');
+ input.value = (code[0] === 'A' ? 'B' : 'A') + code.slice(1);
+ app.onInput({target:input});
+ await click('collect-confirm');
+ assert.equal(app.s.orders.find(o=>o.id==='sample-1042').status,'Ready for Pickup');
+ input.value = code.toLowerCase();
+ app.onInput({target:input});
+ await click('collect-confirm');
+ assert.equal(app.s.orders.find(o=>o.id==='sample-1042').status,'Completed');
+ await click('pickup-payment');
+ const form = document.getElementById('pickup-payment-form');
+ form.elements.namedItem('amount').value = '150';
+ await app.onSubmit({target:form,preventDefault(){}});
+ assert.match(document.querySelector('.pickup-detail-card').textContent, /Paid at pickup/);
+ await app.backend.login(false);
+ app.go('detail','sample-1042');
+ await settle(() => document.querySelector('.pickup-detail-card')?.textContent.includes('₱150.00'));
 });
+
+test('order history can find a request by its full ID', async t => {
+ const app=await setup(t);await app.backend.login(false);app.go('history');
+ const field=document.getElementById('history-id');
+ field.value='sample-1042';
+ app.onInput({target:field});
+ await app.onSubmit({target:document.getElementById('history-search'),preventDefault(){}});
+ assert.equal(document.querySelectorAll('.history-results a').length, 1);
+ assert.match(document.querySelector('.history-results a').getAttribute('href'), /sample-1042/);
+});
+
+test('a chat keeps recent messages visible and loads earlier messages on request', async t => {
+ const app=await setup(t);await app.backend.login(false);
+ await db.transact(['settings'], tx=>{
+  const settings=tx.objectStore('settings');
+  for(let i=0;i<102;i++) settings.put({id:'history-chat-'+i,thread:'orders/sample-1042',senderId:'demo-student',senderRole:'Customer',text:'Message '+i,createdAt:i+1});
+ });
+ app.go('order-messages','sample-1042');
+ for(let attempt=0;attempt<50&&!document.querySelector('[data-action="messages-more"]');attempt++)
+  await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(document.querySelectorAll('.service-messages li').length,100);
+ await app.onClick({target:document.querySelector('[data-action="messages-more"]'),preventDefault(){}});
+ assert.equal(document.querySelectorAll('.service-messages li').length,102);
+ assert.match(document.querySelector('.service-messages li').textContent,/Message 0/);
+});
+
 test('repeat printing prepares a fresh draft using current prices without submitting it',async t=>{
  const app=await setup(t);await app.backend.login(false);await app.backend.transition('sample-1043','Cancelled');const order=app.s.orders.find(o=>o.id==='sample-1043'),before=app.s.orders.length;
  await app.backend.login(true);await app.backend.saveSettings({...app.s.settings,rates:{bw:5,color:15,legalExtra:2}});await app.backend.login(false);

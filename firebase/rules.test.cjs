@@ -27,6 +27,14 @@ test('students cannot alter estimates, impersonate users or set order status', a
   await assertSucceeds(setDoc(doc(db,'orders/locked'), order('locked')));
   await assertFails(updateDoc(doc(db,'orders/locked'), {status:'Printing'}));
 });
+async function pickupBatch(parent, id, code, update, staff = admin().firestore()) {
+  const { writeBatch, serverTimestamp } = require('firebase/firestore');
+  const batch = writeBatch(staff);
+  batch.set(doc(staff, parent, id, 'pickup', 'proof'), { code, verifiedAt: serverTimestamp(), staffId: 'admin' });
+  batch.update(doc(staff, parent, id), update);
+  return batch.commit();
+}
+
 test('admin must follow workflow and cannot change price', async () => {
   await setDoc(doc(student().firestore(),'orders/workflow'),order('workflow'));
   const db = admin().firestore(), target = doc(db,'orders/workflow');
@@ -40,7 +48,11 @@ test('admin must follow workflow and cannot change price', async () => {
   await assertFails(updateDoc(target,{status:'Printing',estimatedCost:0}));
   await assertSucceeds(updateDoc(target,{status:'Printing'}));
   await assertSucceeds(updateDoc(target,{status:'Ready for Pickup'}));
-  await assertSucceeds(updateDoc(target,{status:'Completed'}));
+  await assertFails(updateDoc(target,{status:'Completed'}));
+  await assertSucceeds(setDoc(doc(student().firestore(), 'orders/workflow/pickup/secret'), {code:'ABCDEFG2'}));
+  await assertFails(getDoc(doc(db, 'orders/workflow/pickup/secret')));
+  await assertFails(pickupBatch('orders','workflow','ABCDEFG3',{status:'Completed'}));
+  await assertSucceeds(pickupBatch('orders','workflow','ABCDEFG2',{status:'Completed'}));
   await assertFails(updateDoc(target,{status:'Pending'}));
 });
 test('private PDFs enforce ownership, size and MIME type', async () => {
@@ -348,7 +360,17 @@ test('service requests enforce ownership, valid details and the quote workflow',
   await assertFails(updateDoc(doc(staff, path), { ...approve, version: 3, status: 'Ready for pickup' }));
   await assertSucceeds(updateDoc(doc(staff, path), { ...approve, version: 3, status: 'In progress' }));
   await assertSucceeds(updateDoc(doc(staff, path), { ...approve, version: 4, status: 'Ready for pickup' }));
-  await assertSucceeds(updateDoc(doc(staff, path), { ...approve, version: 5, status: 'Completed' }));
+  await assertFails(updateDoc(doc(staff, path), { ...approve, version: 5, status: 'Completed' }));
+  await assertSucceeds(setDoc(doc(customer, path + '/pickup/secret'), { code:'ABCDEFG2' }));
+  await assertFails(getDoc(doc(staff, path + '/pickup/secret')));
+  await assertFails(setDoc(doc(staff, path + '/pickup/proof'), { code:'ABCDEFG2', verifiedAt:serverTimestamp(), staffId:'admin' }));
+  await assertSucceeds(pickupBatch('serviceRequests', path.split('/')[1], 'ABCDEFG2', { ...approve, version: 5, status: 'Completed' }, staff));
+  const payment = { amount:150, paidAt:serverTimestamp(), staffId:'admin' };
+  await assertFails(setDoc(doc(customer, path + '/pickup/payment'), payment));
+  await assertSucceeds(setDoc(doc(staff, path + '/pickup/payment'), payment));
+  await assertFails(setDoc(doc(staff, path + '/pickup/payment'), { ...payment, amount:1 }));
+  await assertSucceeds(getDoc(doc(customer, path + '/pickup/payment')));
+  await assertFails(getDoc(doc(stranger, path + '/pickup/payment')));
 
   await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'orders/customer-thread'), order('customer-thread')));
   for (const parent of [path, 'orders/customer-thread']) {

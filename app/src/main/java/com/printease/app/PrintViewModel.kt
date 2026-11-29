@@ -21,6 +21,20 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     AndroidViewModel(application) {
     val documents = Documents(application)
     internal val serviceDesk = ServiceDesk(application, documents)
+    internal val pickup = NativePickup(application)
+    internal val orderHistory = NativeOrderHistory()
+    internal val historicalOrder = MutableStateFlow<PrintOrder?>(null)
+
+    internal suspend fun completeDemoOrder(id: String) {
+        check(BuildConfig.DEMO)
+        repository!!.transition(id, OrderStatus.Completed)
+    }
+
+    internal fun openHistoryOrder(order: PrintOrder) {
+        historicalOrder.value = order
+        openOrder(order.id)
+    }
+
     var setupError: String? = null
         private set
 
@@ -253,6 +267,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     }
 
     fun signOut() = action {
+        historicalOrder.value = null
         authError.value = null
         PickupAlerts.stop(getApplication())
         if (!BuildConfig.DEMO) runCatching { PickupAlerts.unregister() }
@@ -416,7 +431,9 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     fun savePrintFile(orderId: String, index: Int, destination: android.net.Uri) = action {
         check(shop.value.session?.admin == true)
         val order =
-            shop.value.orders.find { it.id == orderId } ?: error("This request is unavailable.")
+            shop.value.orders.find { it.id == orderId }
+                ?: historicalOrder.value?.takeIf { it.id == orderId }
+                ?: error("This request is unavailable.")
         val source = repository!!.document(order, index)
         withContext(Dispatchers.IO) {
             val output =

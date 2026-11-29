@@ -539,3 +539,10 @@ a.service-row { color: var(--ink); text-decoration: none; }
 .service-workspace h2 { font-size: 1.125rem; }
 .service-priorities { margin: 0 0 18px; }
 .service-inbox-list { max-height: 17rem; overflow-y: auto; }
+.pickup-detail-card { margin: 16px 0; }
+.pickup-secret { font-family: ui-monospace, monospace; font-size: clamp(25px, 6vw, 38px); letter-spacing: .14em; }
+.service-transfer progress { width: 100%; accent-color: var(--green); }
+.service-transfer p { overflow-wrap: anywhere; }
+.history-link { margin-bottom: 14px; }
+.history-search { margin-bottom: 16px; }
+.history-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; }

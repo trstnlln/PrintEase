@@ -167,3 +167,31 @@ test('service retention deletes both private sides for expired cancelled request
  assert.equal((await s.call('/api/service-documents/' + id)).status, 410);
  assert.equal((await run()).removed, 0);
 });
+
+test('orphan cleanup protects recent uploads and keeps a late submission readable', async () => {
+ const s = await setup();
+ const id = 'orphan-test';
+ const key = `hosted/student/${id}/${s.hash}.pdf`;
+ const upload = request => s.call('/api/uploads/' + request + '/' + s.hash,{method:'PUT',body:s.bytes});
+ assert.equal((await upload(id)).status,200);
+ assert.equal((await upload('recent')).status,200);
+ s.bucket.objects.get(key).uploaded = new Date(Date.now() - 8 * 86400000);
+ const scan = '/api/document-retention?kind=';
+ assert.equal((await s.call(scan+'orphan-uploads',{method:'POST'})).status,403);
+ s.state.roles.add('shop-admin');
+ const sweep = kind => s.call(scan+kind,{method:'POST',uid:'shop-admin'}).then(res=>res.json());
+ assert.equal((await sweep('orphan-uploads')).moved,1);
+ assert.equal((await s.call('/api/uploads/'+id+'/'+s.hash,{method:'HEAD'})).status,404);
+ assert.ok(s.bucket.objects.has('quarantine/'+key));
+ assert.ok(s.bucket.objects.has(`hosted/student/recent/${s.hash}.pdf`));
+ assert.equal((await sweep('orphan-quarantine')).removed,0);
+ s.bucket.objects.get('quarantine/'+key).uploaded = new Date(Date.now() - 8 * 86400000);
+ s.state.order = s.order('student');
+ s.state.order.fields.storagePath.stringValue = key;
+ const fallback = await s.call('/api/documents/'+id);
+ assert.equal(fallback.status,200);
+ assert.deepEqual(new Uint8Array(await fallback.arrayBuffer()),s.bytes);
+ assert.equal((await sweep('orphan-quarantine')).removed,0);
+ s.state.order = null;
+ assert.equal((await sweep('orphan-quarantine')).removed,1);
+});

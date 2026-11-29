@@ -40,12 +40,15 @@ internal fun ServiceRequestsContent(
     enhanced: Boolean,
     alerts: List<DeskAlert>,
     selectedRequest: String,
+    pickup: NativePickup,
+    securePickup: Boolean,
 ) {
     var requests by remember(session.uid) { mutableStateOf<List<ServiceRequest>?>(null) }
     var loadError by remember(session.uid) { mutableStateOf<String?>(null) }
     var page by rememberSaveable(session.uid, selectedRequest) { mutableStateOf(selectedRequest) }
     var saveError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var upload by remember { mutableStateOf<Pair<String, Float>?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(session.uid, session.admin) {
         desk.requests(session).catch { loadError = deskError(it) }.collect { requests = it }
@@ -109,7 +112,20 @@ internal fun ServiceRequestsContent(
             when {
                 loadError != null -> Unit
                 requests == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                page == "new" ->
+                page == "new" -> {
+                    upload?.let { (name, progress) ->
+                        Panel(Modifier.fillMaxWidth()) {
+                            Text(
+                                if (name.isBlank()) "Saving request…"
+                                else "Uploading $name · ${(progress * 100).toInt()}%"
+                            )
+                            if (name.isNotBlank())
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                        }
+                    }
                     ServiceForm(
                         documents,
                         desk,
@@ -119,20 +135,32 @@ internal fun ServiceRequestsContent(
                         busy,
                         action = ::action,
                     ) { draft ->
-                        desk.submit(
-                            session,
-                            draft.id,
-                            draft.service,
-                            draft.quantity.toIntOrNull() ?: 0,
-                            draft.details,
-                            if (draft.service == "tarpaulin") draft.size else "",
-                            draft.sides,
-                            draft.front,
-                            if (enhanced) draft.back else null,
-                        )
+                        try {
+                            desk.submit(
+                                session,
+                                draft.id,
+                                draft.service,
+                                draft.quantity.toIntOrNull() ?: 0,
+                                draft.details,
+                                if (draft.service == "tarpaulin") draft.size else "",
+                                draft.sides,
+                                draft.front,
+                                if (enhanced) draft.back else null,
+                                onProgress = { name, progress -> upload = name to progress },
+                            )
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            error(
+                                "${deskError(error)} Your draft stays saved. Retry to reuse files already uploaded."
+                            )
+                        } finally {
+                            upload = null
+                        }
                         desk.clearDraft(session.uid)
                         page = draft.id
                     }
+                }
                 page.isNotEmpty() -> {
                     val request = requests?.find { it.id == page }
                     if (request == null) Text("Loading request…")
@@ -142,6 +170,7 @@ internal fun ServiceRequestsContent(
                             session,
                             busy,
                             enhanced = enhanced,
+                            securePickup = securePickup,
                             onPreviewDesign = { back -> previewDesign = request to back },
                             onSaveDesign = { name, back ->
                                 savingDesignId = request.id
@@ -162,6 +191,20 @@ internal fun ServiceRequestsContent(
                                 }
                             },
                         )
+                        if (securePickup)
+                            PickupPanel(
+                                pickup,
+                                session,
+                                "serviceRequests",
+                                request.id,
+                                request.status == "Ready for pickup",
+                                request.status == "Completed",
+                                request.quote,
+                                version = request.version,
+                                canEdit = !busy,
+                            ) {
+                                desk.update(session, request, "progress", enhanced = enhanced)
+                            }
                         MessageThread(
                             desk,
                             session,
@@ -432,6 +475,7 @@ private fun ServiceDetail(
     session: Session,
     busy: Boolean,
     enhanced: Boolean,
+    securePickup: Boolean,
     onPreviewDesign: (Boolean) -> Unit,
     onSaveDesign: (String, Boolean) -> Unit,
     onChange: (String, Long?, String, ServiceQuote?) -> Unit,
@@ -506,7 +550,7 @@ private fun ServiceDetail(
                 Text("Decline quote")
             }
         }
-        if (session.admin)
+        if (session.admin && (!securePickup || request.status != "Ready for pickup"))
             serviceNextStatus[request.status]?.let { next ->
                 PressButton(onClick = { onChange("progress", null, "", null) }, enabled = !busy) {
                     Text("Mark ${next.lowercase()}")
@@ -643,6 +687,7 @@ internal fun MessageThread(
             if (session.admin) "Customer" else session.name.trim().ifBlank { "Customer" }
         }
     val shop = shopName.trim().ifBlank { "Nano Print Alangilan" }
+    var pageSize by rememberSaveable(id, session.uid) { mutableLongStateOf(100L) }
     var messages by remember(id, session.uid) { mutableStateOf<List<DeskMessage>?>(null) }
     var error by remember(id, session.uid) { mutableStateOf<String?>(null) }
     var sendError by remember { mutableStateOf<String?>(null) }
@@ -653,8 +698,11 @@ internal fun MessageThread(
     LaunchedEffect(messages?.lastOrNull()?.id) {
         if (!messages.isNullOrEmpty()) scroll.scrollTo(scroll.maxValue)
     }
-    LaunchedEffect(id, session.uid, parent) {
-        desk.messages(parent, id).catch { error = deskError(it) }.collect { messages = it }
+    LaunchedEffect(id, session.uid, parent, pageSize) {
+        desk
+            .messages(parent, id, pageSize)
+            .catch { error = deskError(it) }
+            .collect { messages = it }
     }
     LaunchedEffect(alert?.time, messages != null) {
         if (enhanced && alert != null && messages != null && error == null) {
@@ -674,11 +722,15 @@ internal fun MessageThread(
             error != null -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
             messages == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             else -> {
+                if ((messages?.size ?: 0) > pageSize)
+                    PressOutlinedButton(onClick = { pageSize += 100 }) {
+                        Text("Load older messages")
+                    }
                 Column(
                     Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (message in messages.orEmpty()) Surface(
+                    for (message in messages.orEmpty().takeLast(pageSize.toInt())) Surface(
                         modifier =
                             Modifier.align(
                                     if (message.senderId == session.uid) Alignment.End

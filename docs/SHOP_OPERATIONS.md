@@ -87,9 +87,19 @@ Customers can keep a draft on their device and add separate front and back files
 
 The shop's web dashboard displays **Needs reply**, **Needs quote**, and **Ready for pickup**. Opening an unread request marks it as read for your account. Customers with browser alerts enabled can also receive service quote and pickup notifications. Android displays the same in-app updates.
 
+## Verified pickup and pay at the counter
+
+In a ready print order or service request, the customer opens the request to see an eight-character pickup code. The shop enters this code before marking the request collected. Only the owner can read the code and Firestore verifies it during the completion transaction. A failed check leaves the request ready for pickup. Install the updated Android app and publish the current Firestore rules before using this workflow with live accounts.
+
+After collecting payment in person, staff select **Record payment** on the completed request and enter the amount received in whole pesos. The customer can view the confirmed amount and timestamp. Payments are still handled at the counter.
+
+Use **Find older orders** to look up a print request by its full ID or browse by Philippine dates. **Load older messages** displays earlier messages in the same private conversation. Service uploads show which file is being uploaded and its progress. Retry the saved draft after a connection failure to reuse files already received.
+
 ## PDF retention
 
 In **Shop settings**, choose **Keep files**, **7 days**, **14 days**, or **30 days**. The default is **Keep files**. When an administrator opens the connected web app, PrintEase checks for expired files from completed and cancelled requests. The check repeats every 15 minutes while the shop keeps the web app open. The hosted environment has no scheduled trigger for cleanup while the shop is signed out.
+
+An orphan sweep runs from the connected shop web app at most twice a day per browser. Request-scoped uploads with no corresponding order are held for seven days before quarantine. After seven additional days, the app deletes them if the order is still absent. Existing submitted attachments remain available through the normal access checks.
 
 Cleanup removes private PDF attachments, including both sides of a service design, and preserves the request history. It excludes legacy uploads shared across multiple requests and copies already downloaded by staff. Staff can also remove an expired completed PDF from its print order.
 
