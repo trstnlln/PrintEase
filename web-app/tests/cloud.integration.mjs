@@ -4,12 +4,14 @@ import {MemoryBucket} from './fixtures/memory-bucket.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connectAuthEmulator} from 'firebase/auth';
-import {connectFirestoreEmulator,terminate} from 'firebase/firestore';
+import {collection,connectFirestoreEmulator,getDocFromServer,getDocsFromServer,terminate} from 'firebase/firestore';
 import {deleteApp} from 'firebase/app';
 import {connectStorageEmulator} from 'firebase/storage';
 import {FirebaseBackend} from '../src/firebase.mjs';
 import {samplePDF} from '../src/demo.mjs';
 import {defaults,defaultShop} from '../src/model.mjs';
+import {PickupDesk} from '../src/pickup.mjs';
+import {ServiceDesk} from '../src/service-desk.mjs';
 Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:true}});
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(fn){for(let i=0;i<160;i++){if(fn())return;await delay(25);}throw new Error('Expected Firebase state did not arrive.');}
@@ -29,17 +31,28 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  const draft={id:'web-cloud-stable',pdf:{name:'Web report.pdf',pages:2,sha256:hash},file:new Blob([bytes],{type:'application/pdf'}),options:{...defaults(),pages:2,duplex:true}};
  await backend.submit(draft,()=>{});await backend.submit(draft,()=>{});await until(()=>state.orders.length===1);
  assert.equal(state.orders[0].documentStore,'hosted');assert.equal(state.orders[0].fileHash,hash);assert.equal(bucket.objects.size,1);
+ const chat=new ServiceDesk(()=>{});
+ Object.assign(chat,{backend,kind:'orders',id:draft.id,enhanced:true,local:false});
+ const thread=collection(backend.db,'orders',draft.id,'messages');
+ async function sendMessage(text){
+   Object.assign(chat,{session:state.session,text});
+   await chat.send();
+ }
+ await sendMessage('Can I collect this after class?');
  const beforeRefresh=snapshots.length;await backend.refresh();await until(()=>state.orders.length===1);assert.ok(snapshots.slice(beforeRefresh).every(s=>s.session?.uid===student),'Refreshing the same account must not emit a sign-out');
  assert.equal(state.orders[0].estimatedCost,4);assert.equal(state.orders[0].ownerId,student);assert.deepEqual(await backend.bytes(state.orders[0]),bytes);await assert.rejects(backend.transition(draft.id,'Accepted'));
  await backend.signOut();await backend.email('web-admin@example.com','test-password-123','Web Admin');const adminId=backend.auth.currentUser.uid;
  const response=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:update?key=demo-fake-key',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer owner'},body:JSON.stringify({localId:adminId,customAttributes:JSON.stringify({admin:true})})});assert.equal(response.status,200);
  await backend.refresh();await until(()=>state.session?.admin&&state.orders.length===1);
+ assert.deepEqual((await getDocsFromServer(thread)).docs.map(row=>row.data().text),['Can I collect this after class?']);
+ await sendMessage('Yes. We will post the pickup estimate here.');
  await backend.transition(draft.id,'Accepted');
  await until(()=>state.orders[0].status==='Accepted'&&state.queueStatus?.waiting===1);assert.equal(state.orders[0].queue,1);assert.deepEqual(await backend.bytes(state.orders[0]),bytes);await backend.transition(draft.id,'Printing');
  await until(()=>state.queueStatus?.waiting===0&&state.queueStatus?.printing===1);
  await backend.transition(draft.id,'Ready for Pickup');
  await until(()=>state.queueStatus?.printing===0);
  await backend.signOut();await backend.email('web-student@example.com','test-password-123');await until(()=>state.orders[0]?.status==='Ready for Pickup');assert.equal(state.session.admin,false);assert.equal(state.orders.length,1);
+ assert.equal((await getDocsFromServer(thread)).docs.find(row=>row.data().senderRole==='Shop')?.data().text,'Yes. We will post the pickup estimate here.');
  await backend.signOut();await backend.email('web-admin@example.com','test-password-123');await until(()=>state.session?.admin&&state.orders.length===1);
  const pickupSchedule={days:[1,2,3,4,5],open:360,close:1320,cutoff:1200,closed:''};
  await backend.saveSettings({...defaultShop(),rates:{bw:4,color:12,legalExtra:2},pickupSchedule});
@@ -48,6 +61,7 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  const selected={...draft,id:'web-selected',pdf:{...draft.pdf,name:'Selected.pdf'},options:{...defaults(),pages:2,pageRanges:[{start:2,end:2}]}};
  await backend.submit(selected,()=>{});await until(()=>state.orders.length===2);assert.equal(state.orders.find(o=>o.id==='web-selected').estimatedCost,4);assert.equal(state.orders.find(o=>o.id==='web-selected').options.selectedPages,1);
  await backend.signOut();await backend.email('web-other@example.com','test-password-123','Other Student');await until(()=>state.session?.uid!==student);await until(()=>state.orders.length===0);
+ await assert.rejects(getDocsFromServer(thread),{code:'permission-denied'});
 // A console-created administrator document works without a service-account file or custom token minting.
  const consoleUid=backend.auth.currentUser.uid;
  const role=await fetch('http://127.0.0.1:8080/v1/projects/demo-printease/databases/(default)/documents/admins/'+consoleUid,{method:'PATCH',headers:{Authorization:'Bearer owner','Content-Type':'application/json'},body:JSON.stringify({fields:{enabled:{booleanValue:true}}})});assert.equal(role.status,200);
@@ -98,8 +112,34 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await backend.transition(reviewedId,'Accepted');
  await backend.transition(reviewedId,'Printing');
  await backend.transition(reviewedId,'Ready for Pickup');
- await backend.transition(reviewedId,'Completed');
+ await until(()=>findReview()?.status==='Ready for Pickup');
+ await assert.rejects(backend.transition(reviewedId,'Completed'),{code:'permission-denied'});
+ const pickup=new PickupDesk(()=>{});
+ pickup.backend=backend;
+ await backend.signOut();await backend.email('web-student'+suffix,'test-password-123');
+ await until(()=>state.session?.uid===student&&findReview()?.status==='Ready for Pickup');
+ const code=await pickup.loadCode('orders',reviewedId,student,false,true);
+ assert.match(code,/^[A-HJ-NP-Z2-9]{8}$/);
+ assert.equal(await pickup.loadCode('orders',reviewedId,student,false,true),code);
+ await backend.signOut();await backend.email('web-admin'+suffix,'test-password-123');
+ await until(()=>state.session?.admin&&findReview()?.status==='Ready for Pickup');
+ pickup.session=state.session;
+ await assert.rejects(getDocFromServer(pickup.ref('orders',reviewedId,'secret')),{code:'permission-denied'});
+ const wrongCode=(code[0]==='A'?'B':'A')+code.slice(1);
+ await assert.rejects(pickup.verify('orders',findReview(),wrongCode),/pickup could not be verified/i);
+ assert.equal(findReview().status,'Ready for Pickup');
+ await pickup.verify('orders',findReview(),code);
  await until(()=>findReview()?.status==='Completed');
+ pickup.kind='orders';
+ pickup.request=findReview();
+ await pickup.recordPayment(36);
+ await pickup.recordPayment(36);
+ await assert.rejects(pickup.recordPayment(37),/already recorded/i);
+ await backend.signOut();await backend.email('web-student'+suffix,'test-password-123');
+ await until(()=>state.session?.uid===student&&findReview()?.status==='Completed');
+ assert.equal((await getDocFromServer(pickup.ref('orders',reviewedId,'payment'))).get('amount'),36);
+ await backend.signOut();await backend.email('web-admin'+suffix,'test-password-123');
+ await until(()=>state.session?.admin&&findReview()?.status==='Completed');
  await backend.saveSettings({...state.settings,retentionDays:7});
  await assert.rejects(backend.cleanupPdf(reviewedId),/retention period/);
  const aged=await fetch('http://127.0.0.1:8080/v1/projects/demo-printease/databases/(default)/documents/orders/'+reviewedId+'?updateMask.fieldPaths=completedAt',{

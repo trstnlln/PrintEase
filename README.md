@@ -17,11 +17,11 @@ Students can use **Continue with Google** to choose their Gmail/Google account w
 
 The [PrintEase logo](docs/branding/printease-logo.png) is included as a transparent PNG and used in the app header and adaptive launcher icon.
 
-## Use on an iPhone
+## Use on Android or iPhone
 
-Open **[PrintEase Web](https://printease-campus.consideratefennel8.chatgpt.site)** in Safari, then use **Share → Add to Home Screen**. The Site is public; use PrintEase’s Google/email sign-in to access your own orders. Live web and Android accounts/orders share the same Firebase project; their local demos remain separate.
+Open **[PrintEase Web](https://printease-campus.consideratefennel8.chatgpt.site)** in Chrome on Android or Safari on iPhone. Tap **Install on your phone** for Home screen instructions. Sign in to see your live orders. The website and the native Android app share live accounts and orders when both connect to the same Firebase project. Each demo keeps its own local orders.
 
-The owner must add the deployed hostname under Firebase Authentication’s authorized domains. See **[web setup and checks](web-app/README.md)** for the exact domain, private hosted PDF storage and remaining iPhone checks. The web source is in `web-app/`; the native Android app remains in `app/`.
+For the presentation, see the [Android phone and shop PC rehearsal](docs/VERIFICATION.md#december-2-presentation). For Firebase authorized domains and private file storage, see [Web setup and checks](web-app/README.md).
 
 ## Open and run
 
@@ -100,12 +100,14 @@ app/                         Kotlin Android application
     ServiceScreens.kt        Service requests, quotes and messages
     SharedUi.kt              Reusable Compose components
     PrintViewModel.kt        Session-aware state, drafts and actions
-    Repository.kt            Persistent demo and Firestore repositories
+    ShopRepository.kt        Shared repository contract
+    DemoRepository.kt        Local demo data and persistence
+    FirebaseRepository.kt    Live accounts, orders and hosted file transfer
     Documents.kt             PDF import, validation and rendering
   src/test/                  Model, repository/PDF and Compose tests
   src/androidTest/           On-device PDF and picker tests
 web-app/
-  src/                       Web app and shop dashboard source
+  src/                       Web app, shop dashboard and PDF preview dialog
   worker/                    Backend API for files, alerts and cleanup
   tests/                     Web, Worker and integration tests
   dist/                      Web assets used to build the deployment

@@ -76,7 +76,16 @@ test('invalid copies disable submission and updates do not replace the focused f
 test('confirmation submits one request and updates the student list',async t=>{const app=await setup(t);await app.backend.login(false);app.s.draft={id:'ui-order',pdf:{name:'Report.pdf',pages:2,bytes:100},file:new Blob(['%PDF-example']),options:{...defaults(),pages:2},rawCopies:'1'};app.go('request');app.review();assert.match(document.getElementById('modal-root').textContent,/₱4.00/);await app.onClick({target:document.querySelector('[data-action="confirm"]'),preventDefault(){}});assert.equal(app.s.route,'orders');assert.equal(app.s.orders.filter(o=>o.id==='ui-order').length,1);assert.match(document.body.textContent,/Report.pdf/);assert.match(document.body.textContent,/Request ID ui-order/);});
 test('admin can reject with a reason and the student sees it',async t=>{const app=await setup(t);await app.backend.login(true);app.go('detail','sample-1043');app.status('Rejected');const reason=document.getElementById('reject-reason');assert.equal(document.querySelector('[data-action="reject-confirm"]').disabled,true);reason.value='Please upload the final PDF.';app.onInput({target:reason});await app.onClick({target:document.querySelector('[data-action="reject-confirm"]'),preventDefault(){}});await app.backend.login(false);app.go('detail','sample-1043');assert.match(document.body.textContent,/Please upload the final PDF/);assert.match(document.body.textContent,/Rejected/);});
 test('file and account names cannot inject HTML',async t=>{const app=await setup(t);await app.backend.login(false);app.s.orders[0].fileName='<img id="injected" src=x onerror=bad()>';app.render();assert.equal(document.querySelector('#injected'),null);assert.match(document.body.textContent,/<img id="injected"/);});
-test('installation guide uses Safari share instructions and stays separate from Firebase auth',async t=>{const app=await setup(t);app.installHelp();assert.match(document.getElementById('modal-root').textContent,/Add to Home Screen/);assert.match(document.getElementById('modal-root').textContent,/Firebase sign-in is separate/);});
+test('installation guide provides Android Chrome and iPhone Safari steps',async t=>{
+ const app=await setup(t);
+ await app.onClick({target:document.querySelector('[data-action="install"]'),preventDefault(){}});
+ const dialog=document.getElementById('modal-root');
+ assert.match(dialog.textContent,/Android · Chrome/);
+ assert.match(dialog.textContent,/Install app/);
+ assert.match(dialog.textContent,/iPhone · Safari/);
+ assert.match(dialog.textContent,/Add to Home Screen/);
+ assert.match(dialog.textContent,/Live orders need an internet connection/);
+});
 
 test('page selection updates the quote without replacing the focused field and rejects invalid ranges',async t=>{
  const app=await setup(t);await app.backend.login(false);app.s.draft.pdf={name:'Ten.pdf',pages:10,bytes:100};app.s.draft.options={...defaults(),pages:10};app.go('request');const input=document.getElementById('page-ranges');input.focus();input.value='1-3, 5';app.onInput({target:input});assert.equal(document.getElementById('summary-total').textContent,'₱8.00');assert.equal(document.getElementById('page-ranges'),input);input.value='11';app.onInput({target:input});assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.match(document.getElementById('range-help').textContent,/between 1 and 10/);
@@ -252,6 +261,7 @@ test('a private, one-time pickup code and counter payment appear to their partic
  await app.backend.login(false);
  app.go('detail','sample-1042');
  await settle(() => document.querySelector('.pickup-secret'));
+ assert.equal(document.querySelector('.detail-grid > .stack').firstElementChild.classList.contains('pickup-detail-card'),true);
  const code = document.querySelector('.pickup-secret').textContent;
  assert.match(code, /^[A-Z2-9]{8}$/);
  assert.equal(document.querySelector('.collection-pass'), null);
@@ -617,7 +627,7 @@ test('shop print opens the PC print dialog with selected pages and keeps Downloa
  const print = document.querySelector('[data-action="preview-print"]');
  assert.equal(print.disabled, true);
  assert.equal(document.getElementById('pdf-download').textContent.trim(), 'Download PDF');
- app.preview.doc = {
+ app.pdfPreview.current.doc = {
   numPages: 6,
   async getPage(number) {
    return {

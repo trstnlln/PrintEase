@@ -4,12 +4,12 @@ import { customPaper, requiresPaperQuote, paperLabel, printScaleLabel } from "./
 import { addons, MAX_QUOTE } from "./review.mjs";
 import { firebaseConfig } from "./config.mjs";
 import { defaults, estimate, pesos, escapeHtml as e, errorMessage, validateOptions, MAX_BYTES, MAX_FILE_MB, defaultShop, validateShop, parsePageRanges, rangeText, pageLabel, collectionCode, terminal } from "./model.mjs";
-import { authView, shell, dashboard, requestView, detailView, accountView, settingsView, icon } from "./view.mjs";
+import { authView, shell, dashboard, requestView, detailView, accountView, settingsView, icon, installSteps } from "./view.mjs";
 import { PickupDesk, pickupCard, validPickupCode } from "./pickup.mjs";
 import { OrderHistory, historyView } from "./history.mjs";
 import { ServiceDesk, serviceView, inboxView, adminPriorities } from "./service-desk.mjs";
 import * as db from "./db.mjs";
-import { mountPreviewPages } from "./pdf-preview.mjs";
+import { PreviewDialog } from "./preview-dialog.mjs";
 import { handoutName, handoutOptions, printedSides, slideLayouts, slidesPerSide } from "./handout.mjs";
 import {pushState,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
 const FILE_PREPARATION_MS = 20_000;
@@ -30,7 +30,8 @@ class PrintEase {
     };
     document.addEventListener("visibilitychange", this.deskVisibility);
     this.modal = null;
-    this.preview = null;
+    this.pdfPreview = new PreviewDialog(html => this.openModal(html, null, true),
+      () => this.s.session?.admin);
     this.preparation = null;
     this.generation = 0;
     this.imageError = (event) => {
@@ -172,7 +173,7 @@ class PrintEase {
     const oldThread = this.root.querySelector(".service-messages");
     const threadScroll = oldThread && oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop > 24 ? oldThread.scrollTop : null;
     const servicesWereOpen = this.root.querySelector(".shop-services[open]") !== null;
-    this.root.innerHTML = s.session ? shell(s, isService ? serviceView(s, this.services, collectionCard) : s.route === "history" ? historyView(s, this.history) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s) + collectionCard : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services))) : authView(s);
+    this.root.innerHTML = s.session ? shell(s, isService ? serviceView(s, this.services, collectionCard) : s.route === "history" ? historyView(s, this.history) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s, collectionCard) : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services))) : authView(s);
     const thread = this.root.querySelector(".service-messages");
     if (thread) thread.scrollTop = threadScroll ?? thread.scrollHeight;
     const services = this.root.querySelector(".shop-services");
@@ -495,17 +496,13 @@ class PrintEase {
         return;
       }
       case "preview-print":
-        return this.printPreview(node);
+        return this.pdfPreview.print(node);
       case "preview-layout":
-        if (this.preview?.doc) {
-          this.preview.layout = !this.preview.layout;
-          return this.showPreviewPages();
-        }
-        return;
+        return this.pdfPreview.toggleLayout();
       case "preview-prev":
-        return this.changePage(-1);
+        return this.pdfPreview.changePage(-1);
       case "preview-next":
-        return this.changePage(1);
+        return this.pdfPreview.changePage(1);
       case "close-modal":
         return this.closeModal();
       case "install":
@@ -1157,17 +1154,10 @@ class PrintEase {
     });
     dialog.showModal();
     (dialog.querySelector("[autofocus]") ?? dialog.querySelector("button,input,textarea,a"))?.focus();
+    return dialog;
   }
   closeModal() {
-    if (this.preview) {
-      this.preview.pages?.dispose();
-      this.preview.printController?.abort();
-      this.preview.printJob?.dispose();
-      this.preview.doc?.destroy().catch(() => {
-      });
-      if (this.preview.url) URL.revokeObjectURL(this.preview.url);
-      this.preview = null;
-    }
+    this.pdfPreview.close();
     const previous = this.modal?.previous;
     this.modal?.dialog?.close();
     this.modal = null;
@@ -1176,120 +1166,10 @@ class PrintEase {
     previous?.isConnected && previous.focus({ preventScroll: true });
   }
   installHelp() {
-    this.openModal(`<div class="dialog-content"><div class="row between"><h2>PrintEase on your iPhone</h2><button class="icon-button" data-action="close-modal" aria-label="Close">${icon("close")}</button></div><p>Open this link in <b>Safari</b>, then:</p><ol class="install-steps"><li>Tap <b>Share</b> ${icon("share")}.</li><li>Scroll down and select <b>Add to Home Screen</b>.</li><li>Keep the name <b>PrintEase</b> and tap <b>Add</b>.</li></ol><p class="small">PrintEase’s Firebase sign-in is separate from your browser account. Live orders require internet.</p><button class="button" data-action="close-modal">Got it</button></div>`);
+    this.openModal(`<div class="dialog-content"><div class="row between"><h2>Add PrintEase to your phone</h2><button class="icon-button" data-action="close-modal" aria-label="Close">${icon("close")}</button></div>${installSteps()}<div class="dialog-actions"><button class="button" data-action="close-modal">Done</button></div></div>`);
   }
-  async printPreview(button) {
-    const preview = this.preview;
-    if (!preview?.doc || !preview.canPrint || !this.s.session?.admin || preview.printController) return;
-    const status = this.modal.dialog.querySelector("#print-job-status");
-    try {
-      if (preview.printJob) {
-        preview.printJob.print();
-        return;
-      }
-      const controller = new AbortController();
-      preview.printController = controller;
-      button.disabled = true;
-      button.textContent = "Preparing…";
-      const { prepareBrowserPrint } = await import("./browser-print.mjs");
-      const job = await prepareBrowserPrint(document, preview.doc, preview.options, controller.signal,
-        (page, count) => { status.textContent = `Preparing side ${page} of ${count}…`; });
-      if (this.preview !== preview || !this.s.session?.admin) {
-        job.dispose();
-        return;
-      }
-      preview.printJob = job;
-      const { copies, color, duplex } = preview.options;
-      status.textContent = `Set ${copies} ${copies === 1 ? "copy" : "copies"} · ${color ? "Color" : "Black & white"} · ${duplex ? "Double-sided" : "Single-sided"} in the print dialog.`;
-      button.textContent = "Open print dialog";
-      job.print();
-    } catch {
-      if (this.preview === preview) {
-        status.textContent = "Print preview is unavailable. Use Download PDF to print from your PDF viewer.";
-        button.textContent = preview.printJob ? "Open print dialog" : "Print";
-      }
-    } finally {
-      if (this.preview === preview) {
-        preview.printController = null;
-        button.disabled = false;
-      }
-    }
-  }
-  async previewPdf(name, load, options, adminPrint = false, canDownload = true) {
-    const canPrint = !!options && adminPrint && typeof window.print === "function";
-    const downloadName = /\.pdf$/i.test(name) ? name : name + ".pdf";
-    const printSettings = canPrint
-      ? `${e(paperLabel(options.paper))} · ${options.copies} ${options.copies === 1 ? "copy" : "copies"} · ${options.color ? "Color" : "Black & white"} · ${options.duplex ? "Double-sided" : "Single-sided"}`
-      : "";
-    const actions = canDownload ? `<div class="preview-file-actions"><div class="row">
-      ${canPrint ? `<button class="button" type="button" data-action="preview-print" disabled>${icon("printer")}Print</button>` : ""}
-      <a id="pdf-download" class="button outline hidden" download="${e(downloadName)}">${icon("download")} Download PDF</a></div>
-      ${canPrint ? `<p class="small" id="print-job-status" role="status">${printSettings}</p>` : ""}</div>` : "";
-    this.openModal(`<div class="preview-shell"><header class="preview-head"><h2 class="grow">${e(name)}</h2><button class="icon-button" data-action="close-modal" aria-label="Close PDF">${icon("close")}</button></header>${options ? `<div class="preview-settings"><p><strong>${e(paperLabel(options.paper))}</strong> · ${e(printScaleLabel(options))}</p><p class="small">Dashed lines show estimated printer margins.</p><p class="danger-text" id="preview-clipped" role="status" hidden></p><button class="text-action" data-action="preview-layout">View original PDF</button></div>` : ""}${actions}<div class="preview-pages" id="preview-pages" role="region" aria-label="Scrollable PDF pages" tabindex="0"><div class="spinner" aria-label="Loading PDF"></div></div><footer class="preview-footer"><button class="button outline" data-action="preview-prev" disabled>Previous</button><span id="page-label" class="small">Loading\u2026</span><button class="button outline" data-action="preview-next" disabled>Next</button></footer></div>`, null, true);
-    const current = { doc: null, page: options?.pageRanges?.[0]?.start ?? 1, url: null, pages: null, options, layout: !!options, canPrint, printJob: null, printController: null };
-    this.preview = current;
-    try {
-      const bytes = await load();
-      if (this.preview !== current) return;
-      const a = document.getElementById("pdf-download");
-      if (a) {
-        current.url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-        a.href = current.url;
-        a.classList.remove("hidden");
-      }
-      const { openPdf } = await import("./pdf.mjs");
-      const doc = await openPdf(bytes);
-      if (this.preview !== current) {
-        await doc.destroy();
-        return;
-      }
-      current.doc = doc;
-      const print = this.modal.dialog.querySelector('[data-action="preview-print"]');
-      if (print) print.disabled = false;
-      await this.showPreviewPages();
-    } catch (error) {
-      if (this.preview === current) {
-        document.getElementById("preview-pages").innerHTML = `<div class="card stack"><h3>PDF preview unavailable</h3><p>${e(errorMessage(error))}</p><button class="button outline" data-action="close-modal">Close and try again</button></div>`;
-      }
-    }
-  }
-  async showPreviewPages() {
-    const p = this.preview;
-    if (!p?.doc) return;
-    const { renderPage, renderPrintPage } = await import("./pdf.mjs");
-    if (this.preview !== p) return;
-    const area = document.getElementById("preview-pages");
-    const label = document.getElementById("page-label");
-    const note = document.getElementById("preview-clipped");
-    const toggle = this.modal.dialog.querySelector('[data-action="preview-layout"]');
-    const previous = this.modal.dialog.querySelector('[data-action="preview-prev"]');
-    const next = this.modal.dialog.querySelector('[data-action="preview-next"]');
-    const layout = p.layout;
-    if (toggle) toggle.textContent = layout ? "View original PDF" : "View print layout";
-    p.pages?.dispose();
-    p.pages = mountPreviewPages(area, {
-      pages: p.doc.numPages,
-      initialPage: p.page,
-      renderPage: async (page, canvas) => {
-        if (layout) return renderPrintPage(p.doc, page, canvas, p.options);
-        await renderPage(p.doc, page, canvas);
-        return false;
-      },
-      onPage: (page, clipped) => {
-        p.page = page;
-        label.textContent = `${page} / ${p.doc.numPages}`;
-        previous.disabled = page <= 1;
-        next.disabled = page >= p.doc.numPages;
-        if (note) {
-          note.hidden = !clipped;
-          note.textContent = clipped ? "Actual size may cut off content. Use Fit to paper to keep the whole page." : "";
-        }
-      }
-    });
-  }
-  changePage(delta) {
-    const p = this.preview;
-    p?.pages?.jump(p.page + delta);
+  previewPdf(name, load, options, adminPrint, canDownload) {
+    return this.pdfPreview.open(name, load, options, adminPrint, canDownload);
   }
   async registerWorker() {
     if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
