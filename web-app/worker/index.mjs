@@ -1,6 +1,7 @@
 import {createPushApi} from './push.mjs';
 import {firebaseConfig} from '../src/config.mjs';
 import {MAX_BYTES as LIMIT, MAX_FILE_MB} from '../src/model.mjs';
+import {shopDocumentKey,shopPath} from '../src/shop-scope.mjs';
 const SITE='https://printease-campus.consideratefennel8.chatgpt.site';
 class HttpError extends Error{constructor(status,code,message){super(message);this.status=status;this.code=code;}}
 const fail=(status,code,message)=>{throw new HttpError(status,code,message);};
@@ -220,17 +221,16 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   if(path==='/api/status'&&request.method==='GET')return json({ready:!!env.BUCKET,documentStore:'hosted',maxBytes:LIMIT});
   if(!env.BUCKET)fail(503,'document/storage-not-ready','PDF storage is not ready yet. Keep your draft and try again later.');
   const user=await authorize(request);
-  const upload = /^\/api\/uploads\/(?:(?<orderId>[A-Za-z0-9_-]{1,128})\/)?(?<hash>[a-f0-9]{64})$/.exec(path);
+  const upload = /^\/api\/(?:shops\/(?<shopId>[a-f0-9-]{36})\/)?uploads\/(?:(?<orderId>[A-Za-z0-9_-]{1,128})\/)?(?<hash>[a-f0-9]{64})$/.exec(path);
   if (upload) {
-   const { orderId, hash } = upload.groups;
-   const key = orderId ? scopedKey(user.uid, orderId, hash) : `hosted/${user.uid}/${hash}.pdf`;
+   const { shopId, orderId, hash } = upload.groups;
+   if (shopId && !orderId) fail(404, 'document/not-found', 'This document action is unavailable.');
+   const key = shopId ? shopDocumentKey(shopId,user.uid,orderId,hash)
+    : orderId ? scopedKey(user.uid, orderId, hash) : `hosted/${user.uid}/${hash}.pdf`;
    if (request.method === 'PUT') {
-    const bytes = await boundedPdf(request);
-    const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
-    if (hash !== actual) fail(409, 'document/changed', 'The PDF changed. Choose it again before sending.');
     if (orderId) {
-     const forService = /^service-[a-f0-9-]{36}$/.test(orderId);
-     const prior = await firestore(user, (forService ? 'serviceRequests/' : 'orders/') + orderId);
+     const forService = !shopId && /^service-[a-f0-9-]{36}$/.test(orderId);
+     const prior = await firestore(user, shopPath(shopId,forService ? 'serviceRequests' : 'orders',orderId).join('/'));
      if (prior.response.ok) {
       const owner = value(prior.data, 'ownerId')?.stringValue;
       const stage = value(prior.data, 'review')?.mapValue?.fields?.stage?.stringValue;
@@ -239,8 +239,16 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
       }
      } else if (prior.response.status !== 404) {
       fail(403, 'document/access-denied', 'You cannot upload a PDF for this request.');
+     } else if (shopId) {
+      const shop = await firestore(user, 'shops/' + shopId);
+      if (!shop.response.ok || value(shop.data, 'acceptingOrders')?.booleanValue !== true) {
+       fail(409, 'document/shop-paused', 'This shop is not accepting new requests.');
+      }
      }
     }
+    const bytes = await boundedPdf(request);
+    const actual = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+    if (hash !== actual) fail(409, 'document/changed', 'The PDF changed. Choose it again before sending.');
     if (!await env.BUCKET.head(key)) {
      await env.BUCKET.put(key, bytes, {
       onlyIf: { etagDoesNotMatch: '*' },
@@ -274,24 +282,27 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
    if(!validHash.test(hash||'')) fail(404,'document/not-found','This design is unavailable.');
    return download(env,scopedKey(owner,service[1],hash));
   }
-  const order=/^\/api\/documents\/([A-Za-z0-9_-]{1,128})$/.exec(path);
+  const order=/^\/api\/(?:shops\/(?<shopId>[a-f0-9-]{36})\/)?documents\/(?<orderId>[A-Za-z0-9_-]{1,128})$/.exec(path);
   if(order&&request.method==='GET'){
-   const {response,data}=await firestore(user,'orders/'+encodeURIComponent(order[1]));
+   const {shopId,orderId}=order.groups;
+   const {response,data}=await firestore(user,shopPath(shopId,'orders',orderId).join('/'));
    if(response.status===404)fail(404,'document/order-missing','This request is unavailable. Refresh Orders and try again.');
    if(!response.ok)fail(403,'document/access-denied','You do not have access to this PDF.');
    const owner=value(data,'ownerId')?.stringValue,key=value(data,'storagePath')?.stringValue,hash=value(data,'fileHash')?.stringValue;
-   if(owner!==user.uid&&!await administrator(user))fail(403,'document/access-denied','You do not have access to this PDF.');
+   if(!shopId&&owner!==user.uid&&!await administrator(user))fail(403,'document/access-denied','You do not have access to this PDF.');
    if(value(data,'documentDeletedAt')?.integerValue)fail(410,'document/removed','This PDF has been removed. Your order history is saved.');
-   if(value(data,'documentStore')?.stringValue!=='hosted'||!/^[a-f0-9]{64}$/.test(hash||'')||(key!==`hosted/${owner}/${hash}.pdf` && key!==scopedKey(owner,order[1],hash)))fail(409,'document/store-mismatch','This PDF uses an older storage service. Open it in the matching app version.');
+   const orderKey = fileHash => shopId ? shopDocumentKey(shopId,owner,orderId,fileHash) : scopedKey(owner,orderId,fileHash);
+   if(value(data,'documentStore')?.stringValue!=='hosted'||!validHash.test(hash||'')||
+      (key!==orderKey(hash) && (shopId || key!==`hosted/${owner}/${hash}.pdf`)))fail(409,'document/store-mismatch','This PDF uses an older storage service. Open it in the matching app version.');
    const index = new URL(request.url).searchParams.get('file');
    if (index == null || index === '0') return download(env,key);
    if (!['1','2'].includes(index)) fail(404,'document/not-found','This PDF is unavailable.');
    const item = value(data,'attachments')?.arrayValue?.values?.[Number(index)-1]?.mapValue;
    const fileHash = item?.fields?.fileHash?.stringValue;
-   if (!validHash.test(fileHash || '') || key !== scopedKey(owner,order[1],hash)) {
+   if (!validHash.test(fileHash || '') || key !== orderKey(hash)) {
     fail(404,'document/not-found','This PDF is unavailable.');
    }
-   return download(env,scopedKey(owner,order[1],fileHash));
+   return download(env,orderKey(fileHash));
   }
   fail(404,'document/not-found','This document action is unavailable.');
  }

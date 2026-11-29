@@ -4,9 +4,10 @@ import { newReview, canAccept, reviewUpdate } from "./review.mjs";
 import { HostedDocuments } from "./documents.mjs";
 import { initializeApp } from "firebase/app";
 import { getAuth, onAuthStateChanged, getIdTokenResult, GoogleAuthProvider, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, sendPasswordResetEmail, signOut, browserLocalPersistence, inMemoryPersistence, setPersistence } from "firebase/auth";
-import { getFirestore, collection, query, where, orderBy, limit, onSnapshot, doc, getDocFromServer, setDoc, runTransaction } from "firebase/firestore";
+import { getFirestore, collection, query, where, orderBy, limit, onSnapshot, doc, getDocFromServer, getDocsFromServer, setDoc, runTransaction } from "firebase/firestore";
 import { getStorage, ref, getBytes } from "firebase/storage";
 import { dayKey, canTransition, makeOrder, online, timeout, MAX_BYTES, validateOptions, defaultShop, validateShop, queueStatus, sameOptions, validPickupTime } from "./model.mjs";
+import { shopPath, shopSettingsPath, validShopId } from "./shop-scope.mjs";
 class FirebaseBackend {
   constructor(config, change, documents = new HostedDocuments()) {
     this.documents = documents;
@@ -22,6 +23,8 @@ class FirebaseBackend {
     this.cache = false;
     this.error = null;
     this.settings = defaultShop();
+    this.shopId = "";
+    this.shopsAvailable = false;
     this.settingsError = null;
     this.queueStatus = null;
     this.reviewAvailable = false;
@@ -37,7 +40,7 @@ class FirebaseBackend {
     }
     this.unAuth = onAuthStateChanged(this.auth, (user) => this.bind(user));
   }
-  async bind(user) {
+  async bind(user, selectedShop) {
     const previous = { session: this.session, orders: this.orders, settings: this.settings }, generation = ++this.generation;
     this.unOrders?.();
     this.unSettings?.();
@@ -49,6 +52,8 @@ class FirebaseBackend {
       this.orders = [];
       this.session = null;
       this.settings = defaultShop();
+      this.shopId = "";
+      this.shopsAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -64,6 +69,8 @@ class FirebaseBackend {
       this.orders = [];
       this.session = null;
       this.settings = defaultShop();
+      this.shopId = "";
+      this.shopsAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -81,10 +88,29 @@ class FirebaseBackend {
         consoleAdmin = role.data()?.enabled === true;
       } catch {
       }
+      const manageShops = token.claims.admin === true || consoleAdmin;
+      const [shopsAvailable, staffId] = await Promise.all([
+        timeout(getDocFromServer(doc(this.db, "capabilities", "multi-shop-v1")), 6000).then(() => true, () => false),
+        timeout(getDocFromServer(doc(this.db, "shopStaff", user.uid)), 6000).then(snap => snap.data()?.shopId, () => "")
+      ]);
       if (generation !== this.generation) return;
-      const isAdmin = token.claims.admin === true || consoleAdmin;
-      if (!same || previous.session.admin !== isAdmin) this.orders = [];
-      this.session = { uid: user.uid, name: user.displayName || user.email?.split("@")[0] || "Customer", email: user.email, admin: isAdmin, photoUrl: user.photoURL || null, provider: user.providerData?.some((p) => p.providerId === "google.com") ? "google" : "email" };
+      const assignedShop = shopsAvailable && validShopId(staffId) ? staffId : "";
+      const isAdmin = manageShops || !!assignedShop;
+      let preferredShop;
+      try { preferredShop = globalThis.localStorage?.getItem("pe_shop_" + user.uid); } catch {}
+      preferredShop = selectedShop ?? preferredShop;
+      const shopId = assignedShop || (shopsAvailable && !manageShops && validShopId(preferredShop) ? preferredShop : "");
+      if (!same || previous.session.admin !== isAdmin || previous.session.shopId !== shopId) {
+        this.orders = [];
+        this.queueStatus = null;
+        this.settings = shopId ? { ...defaultShop(), name: "Selected print shop", address: "Loading pickup details…", pickupHours: "Loading…", contactEmail: "", acceptingOrders: false } : defaultShop();
+        this.settingsError = shopId ? "Loading shop details…" : null;
+        this.error = null;
+        this.cache = false;
+      }
+      this.shopId = shopId;
+      this.shopsAvailable = shopsAvailable;
+      this.session = { uid: user.uid, name: user.displayName || user.email?.split("@")[0] || "Customer", email: user.email, admin: isAdmin, manageShops, shopId, photoUrl: user.photoURL || null, provider: user.providerData?.some((p) => p.providerId === "google.com") ? "google" : "email" };
       this.emit();
       timeout(getDocFromServer(doc(this.db, "capabilities", "print-review-v1")), 10000).then(() => {
         if (generation === this.generation) {
@@ -105,9 +131,10 @@ class FirebaseBackend {
         }
       }).catch(() => {});
       this.bindQueue(generation, isAdmin);
-      this.unSettings = onSnapshot(doc(this.db, "shopSettings", "current"), { includeMetadataChanges: true }, (snapshot) => {
+      this.unSettings = onSnapshot(doc(this.db, ...shopSettingsPath(shopId)), { includeMetadataChanges: true }, (snapshot) => {
         if (generation !== this.generation) return;
         try {
+          if (shopId && !snapshot.exists()) throw new Error("This shop is unavailable.");
           this.settings = validateShop(snapshot.exists() ? snapshot.data() : defaultShop());
           this.settingsError = null;
         } catch {
@@ -119,7 +146,7 @@ class FirebaseBackend {
         this.settingsError = "Order tracking is not ready. Your PDF can stay selected; contact the shop before sending.";
         this.emit();
       });
-      let q = collection(this.db, "orders");
+      let q = collection(this.db, ...shopPath(shopId, "orders"));
       q = this.session.admin ? query(q, orderBy("createdAt", "desc"), limit(500)) : query(q, where("ownerId", "==", user.uid), orderBy("createdAt", "desc"), limit(500));
       this.unOrders = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
         if (generation !== this.generation) return;
@@ -152,7 +179,8 @@ class FirebaseBackend {
     }
   }
   async bindQueue(generation, admin) {
-    const target = doc(this.db, "queueStatus", "current");
+    const shopId = this.shopId;
+    const target = doc(this.db, ...shopPath(shopId, "queueStatus", "current"));
     try { await timeout(getDocFromServer(target), 10000); }
     catch { return; }
     if (generation !== this.generation) return;
@@ -163,7 +191,7 @@ class FirebaseBackend {
     }, () => {});
     if (!admin) return;
     let lastKey, observedAt = 0;
-    const source = query(collection(this.db, "orders"), where("status", "in", ["Accepted", "Printing"]));
+    const source = query(collection(this.db, ...shopPath(shopId, "orders")), where("status", "in", ["Accepted", "Printing"]));
     // Report only server-confirmed snapshots. Older observations cannot overwrite newer ones.
     this.unQueueSource = onSnapshot(source, { includeMetadataChanges: true }, snapshot => {
       if (generation !== this.generation || snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
@@ -178,7 +206,7 @@ class FirebaseBackend {
     }, () => {});
   }
   emit() {
-    this.change({ session: this.session, orders: this.orders, ready: true, cached: this.cache, settings: this.settings, settingsError: this.settingsError, queueStatus: this.queueStatus, reviewAvailable: this.reviewAvailable, paperSizesAvailable: this.paperSizesAvailable, printToolsAvailable: this.printToolsAvailable, syncError: this.error || this.persistenceWarning || null });
+    this.change({ session: this.session, shopId: this.shopId, shopsAvailable: this.shopsAvailable, orders: this.orders, ready: true, cached: this.cache, settings: this.settings, settingsError: this.settingsError, queueStatus: this.queueStatus, reviewAvailable: this.reviewAvailable, paperSizesAvailable: this.paperSizesAvailable, printToolsAvailable: this.printToolsAvailable, syncError: this.error || this.persistenceWarning || null });
   }
   google() {
     online();
@@ -213,9 +241,46 @@ class FirebaseBackend {
   refresh() {
     return this.bind(this.auth.currentUser);
   }
+  async shops() {
+    if (!this.shopsAvailable || !this.session) throw new Error("The shop directory is unavailable.");
+    const snap = await timeout(getDocsFromServer(query(collection(this.db, "shops"), orderBy("name"), limit(100))));
+    return snap.docs.map(record => ({ id: record.id, ...validateShop(record.data()) }));
+  }
+  async selectShop(shopId) {
+    online();
+    if (!this.session || this.session.admin || !this.shopsAvailable || (shopId && !validShopId(shopId))) {
+      throw new Error("Choose a shop using a customer account.");
+    }
+    const { uid } = this.session;
+    if (shopId && !(await timeout(getDocFromServer(doc(this.db, "shops", shopId)))).exists()) {
+      throw new Error("This shop is no longer available.");
+    }
+    if (this.session?.uid !== uid) throw new Error("Sign in again before changing shops.");
+    try { globalThis.localStorage?.setItem("pe_shop_" + uid, shopId); } catch {}
+    await this.bind(this.auth.currentUser, shopId);
+    if (this.session?.uid === uid && this.shopId !== shopId) throw new Error("The shop could not be opened. Check your connection and try again.");
+  }
+  async createShop(shopId, settings, staffUid) {
+    online();
+    if (!this.shopsAvailable || !this.session?.manageShops) throw new Error("Only the PrintEase admin can add shops.");
+    if (!validShopId(shopId) || !/^[A-Za-z0-9_-]{1,128}$/.test(staffUid) || staffUid === this.session.uid) {
+      throw new Error("Enter the Firebase UID of a separate shop staff account.");
+    }
+    const profile = validateShop(settings);
+    const shop = doc(this.db, "shops", shopId), assignment = doc(this.db, "shopStaff", staffUid);
+    await timeout(runTransaction(this.db, async tx => {
+      const [existing, assigned] = await Promise.all([tx.get(shop), tx.get(assignment)]);
+      if (existing.exists() && assigned.data()?.shopId === shopId) return;
+      if (assigned.exists()) throw new Error("This account already manages a shop. Use a separate staff account.");
+      if (existing.exists()) throw new Error("This shop already exists. Open the shop directory.");
+      tx.set(shop, { ...profile, version: 1, retentionDays: 0 });
+      tx.set(assignment, { shopId });
+    }));
+  }
   async submit(draft, onProgress) {
     online();
     const session = this.session;
+    const shopId = this.shopId;
     if (!session) throw new Error("Sign in first.");
     requireBatchRanges(draft);
     this.checkPrintTools(draft);
@@ -225,7 +290,7 @@ class FirebaseBackend {
     const review = (draft.addons != null && this.reviewAvailable) || specialPaper ? newReview(draft.addons ?? []) : null;
     if (draft.addons?.length && !review) throw new Error("Add-ons are unavailable. Refresh before submitting.");
     let order = makeOrder(draft.id, session, draft.pdf, draft.options, this.settings.rates);
-    const orderRef = doc(this.db, "orders", order.id);
+    const orderRef = doc(this.db, ...shopPath(shopId, "orders", order.id));
     const prior = await timeout(getDocFromServer(orderRef));
     if (prior.exists()) {
       const saved = prior.data();
@@ -233,17 +298,18 @@ class FirebaseBackend {
       if (saved.documentStore === "hosted" && saved.fileHash !== draft.pdf.sha256 || !sameOptions(saved.options, draft.options) || JSON.stringify(saved.review?.addons || []) !== JSON.stringify(review?.addons || []) || !sameAttachments(saved.attachments, attachments)) throw new Error("This request was already submitted with an earlier document or options. Check Orders before starting a new request.");
       return order.id;
     }
-    const shop = await timeout(getDocFromServer(doc(this.db, "shopSettings", "current")));
+    const shop = await timeout(getDocFromServer(doc(this.db, ...shopSettingsPath(shopId))));
+    if (shopId && !shop.exists()) throw new Error("Choose an available print shop.");
     const current = validateShop(shop.exists() ? shop.data() : defaultShop());
     if (!current.acceptingOrders) throw new Error("The shop has paused new requests. Your draft is saved.");
     if (current.version !== this.settings.version || JSON.stringify(current.rates) !== JSON.stringify(this.settings.rates)) throw new Error("Shop details or rates changed. Review the updated total and try again.");
     order = makeOrder(draft.id, session, draft.pdf, draft.options, current.rates);
     const user = this.auth.currentUser;
-    if (!user || user.uid !== session.uid || this.session?.uid !== session.uid) throw new Error("Sign in again before sending your PDF.");
+    if (!user || user.uid !== session.uid || this.session?.uid !== session.uid || this.shopId !== shopId) throw new Error("Open the shop again before sending your PDF.");
     if (review) order.review = review;
     if (attachments.length) order.attachments = attachments;
     if (specialPaper) order.estimatedCost = 0;
-    Object.assign(order, await uploadRequestFiles(this.documents,user,draft,onProgress,review ? order.id : null));
+    Object.assign(order, await uploadRequestFiles(this.documents,user,draft,onProgress,review || shopId ? order.id : null, shopId));
     const { id, ...metadata } = order;
     await timeout(setDoc(orderRef, metadata));
     onProgress(1);
@@ -253,8 +319,9 @@ class FirebaseBackend {
     online();
     if (!this.session) throw new Error("Sign in first.");
     const session = this.session;
+    const shopId = this.shopId;
     await timeout(runTransaction(this.db, async (tx) => {
-      const target = doc(this.db, "orders", id), snapshot = await tx.get(target);
+      const target = doc(this.db, ...shopPath(shopId, "orders", id)), snapshot = await tx.get(target);
       if (!snapshot.exists()) throw new Error("The order no longer exists.");
       const old = snapshot.data();
       if (!canTransition(old.status, next)) throw new Error("The order changed. Review its latest status.");
@@ -264,7 +331,7 @@ class FirebaseBackend {
       if (next === "Completed") updates.completedAt = Date.now();
       if (next === "Accepted") {
         if (!canAccept(old)) throw new Error("The customer must approve the final price first.");
-        const day = dayKey(), counter = doc(this.db, "counters", day), current = await tx.get(counter), number = (current.data()?.last ?? 0) + 1;
+        const day = dayKey(), counter = doc(this.db, ...shopPath(shopId, "counters", day)), current = await tx.get(counter), number = (current.data()?.last ?? 0) + 1;
         tx.set(counter, { last: number, orderId: id });
         updates.queue = number;
         updates.queueDay = day;
@@ -275,7 +342,8 @@ class FirebaseBackend {
   async reviewOrder(id, action, version, input = {}) {
     online();
     const session = this.session;
-    const target = doc(this.db, "orders", id);
+    const shopId = this.shopId;
+    const target = doc(this.db, ...shopPath(shopId, "orders", id));
     const user = this.auth.currentUser;
     if (!session || user?.uid !== session.uid) throw new Error("Sign in to update this request.");
     let changes = {};
@@ -292,12 +360,13 @@ class FirebaseBackend {
           prior.fileName === draft.pdf.name.slice(0, 255) && sameOptions(prior.options, draft.options) &&
           sameAttachments(prior.attachments, attachments)) return;
       reviewUpdate(prior, session, action, version);
-      const settings = await timeout(getDocFromServer(doc(this.db, "shopSettings", "current")));
+      const settings = await timeout(getDocFromServer(doc(this.db, ...shopSettingsPath(shopId))));
+      if (shopId && !settings.exists()) throw new Error("This shop is unavailable.");
       const shop = validateShop(settings.exists() ? settings.data() : defaultShop());
       if (shop.version !== this.settings.version) throw new Error("Shop rates changed. Review the new estimate.");
       const { fileName, options, pricing, estimatedCost } = makeOrder(id, session, draft.pdf, draft.options, shop.rates);
       changes = { fileName, options, pricing, estimatedCost: requiresPaperQuote(options.paper) || attachments.length ? 0 : estimatedCost, attachments,
-        ...await uploadRequestFiles(this.documents,user,draft,input.onProgress ?? (() => {}),id) };
+        ...await uploadRequestFiles(this.documents,user,draft,input.onProgress ?? (() => {}),id,shopId) };
     }
     await timeout(runTransaction(this.db, async tx => {
       if (this.auth.currentUser?.uid !== session.uid) throw new Error("Your account changed. Sign in again.");
@@ -307,6 +376,7 @@ class FirebaseBackend {
     }));
   }
   async cleanupPdf(id) {
+    if (this.shopId) throw new Error("PDF cleanup is unavailable for this shop.");
     if (!this.session?.admin) throw new Error("Only the shop can remove an expired PDF.");
     return this.documents.cleanup(this.auth.currentUser, id);
   }
@@ -318,8 +388,9 @@ class FirebaseBackend {
   async markPrinted(id, index, checked) {
     online();
     if (!this.session?.admin || !this.printToolsAvailable) throw new Error("The print checklist is unavailable.");
+    const target = doc(this.db, ...shopPath(this.shopId, "orders", id));
     await timeout(runTransaction(this.db, async tx => {
-      const target = doc(this.db, "orders", id), order = (await tx.get(target)).data();
+      const order = (await tx.get(target)).data();
       if (order?.status !== "Printing" || !Number.isInteger(index) || index < 0 || index > (order.attachments?.length ?? 0)) throw new Error("Refresh this request before updating its checklist.");
       const printed = new Set(order.printedFiles ?? []);
       if (checked) printed.add(index);
@@ -331,8 +402,9 @@ class FirebaseBackend {
     online();
     if (!this.session?.admin) throw new Error("Only the shop can set a pickup estimate.");
     if (!validPickupTime(time)) throw new Error("Choose a pickup time within the next seven days.");
+    const target = doc(this.db, ...shopPath(this.shopId, "orders", id));
     await timeout(runTransaction(this.db, async (tx) => {
-      const target = doc(this.db, "orders", id), snap = await tx.get(target);
+      const snap = await tx.get(target);
       if (!snap.exists() || !["Pending", "Accepted", "Printing"].includes(snap.data().status)) throw new Error("This request no longer needs a pickup estimate.");
       tx.update(target, { expectedReadyAt: time, updatedAt: Date.now() });
     }));
@@ -341,8 +413,12 @@ class FirebaseBackend {
     online();
     if (!this.session?.admin) throw new Error("Administrator access is required.");
     validateShop(settings);
+    const shopId = this.shopId;
+    const target = doc(this.db, ...shopSettingsPath(shopId));
     await timeout(runTransaction(this.db, async (tx) => {
-      const target = doc(this.db, "shopSettings", "current"), snapshot = await tx.get(target), old = snapshot.exists() ? snapshot.data() : defaultShop();
+      const snapshot = await tx.get(target);
+      if (shopId && !snapshot.exists()) throw new Error("This shop is unavailable.");
+      const old = snapshot.exists() ? snapshot.data() : defaultShop();
       if (old.version !== settings.version) throw new Error("Shop details changed. Refresh and try again.");
       tx.set(target, { ...settings, version: old.version + 1 });
     }));
@@ -350,7 +426,7 @@ class FirebaseBackend {
   async bytes(order, index = 0) {
     online();
     if (order.documentDeletedAt) throw new Error("This PDF was removed under the shop\u2019s retention policy. Your order history is saved.");
-    if (order.documentStore === "hosted") return this.documents.bytes(this.auth.currentUser, order, index);
+    if (order.documentStore === "hosted") return this.documents.bytes(this.auth.currentUser, order, index, this.shopId);
     if (index) throw new Error("This PDF is unavailable.");
     try {
       return new Uint8Array(await timeout(getBytes(ref(this.storage, order.storagePath), MAX_BYTES), 6e4));

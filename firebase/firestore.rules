@@ -149,7 +149,7 @@ service cloud.firestore {
     }
     // A permitted read of this fixed path lets clients detect the published rule version.
     match /capabilities/{capability} {
-      allow get: if signedIn() && capability in ['print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2','pickup-v1'];
+      allow get: if signedIn() && capability in ['print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2','pickup-v1','multi-shop-v1'];
     }
     function validOrder(d,orderId) {
       // All required fields are accessed below; a missing field rejects the write.
@@ -173,6 +173,115 @@ service cloud.firestore {
     function validPrintedFiles(files, attachments) {
       return files is list && files.size() == files.toSet().size()
         && files.hasOnly(attachments == 2 ? [0,1,2] : attachments == 1 ? [0,1] : [0]);
+    }
+    function validScopedDocument(d, orderId, shopId) {
+      return d.documentStore == 'hosted' && d.fileHash is string && d.fileHash.matches('^[a-f0-9]{64}$')
+        && d.storagePath == 'hosted/shops/' + shopId + '/' + request.auth.uid + '/' + orderId + '/' + d.fileHash + '.pdf';
+    }
+    function validScopedPrice(d, shopId) {
+      let price = get(/databases/$(database)/documents/shops/$(shopId)).data.rates;
+      let o = d.options;
+      return d.pricing == price && d.estimatedCost == (standardPaper(o.paper) && d.get('attachments',[]).size() == 0
+        ? o.get('selectedPages',o.pages) * o.copies * ((o.color ? price.color : price.bw) + (o.paper == 'Legal' ? price.legalExtra : 0)) : 0);
+    }
+    function validScopedOrder(d,orderId,shopId) {
+      // All required fields are accessed below; a missing field rejects the write.
+      return d.keys().hasOnly(['ownerId','studentName','fileName','storagePath','options','estimatedCost','createdAt','status','queue','queueDay','note','pricing','updatedAt','completedAt','documentDeletedAt','documentStore','fileHash','expectedReadyAt','review','attachments'])
+        && get(/databases/$(database)/documents/shops/$(shopId)).data.acceptingOrders && validUpdated(d)
+        && d.get('completedAt',null) == null && d.get('documentDeletedAt',null) == null
+        && d.get('expectedReadyAt',null) == null
+        && (d.get('review',null) == null ? standardPaper(d.options.paper)
+          : (validReview(d.review) && d.review.stage == 'submitted'
+          && d.review.version == 0 && d.review.quote == null && d.review.note == ''))
+        && d.ownerId == request.auth.uid
+        && d.studentName is string && d.studentName.size() > 0 && d.studentName.size() <= 200
+        && d.fileName is string && d.fileName.size() > 0 && d.fileName.size() <= 255
+        && validScopedDocument(d, orderId, shopId)
+        && validAttachments(d) && validOrderOptions(d) && validScopedPrice(d, shopId)
+        && recent(d.createdAt)
+        && d.status == 'Pending'
+        && d.queue == null && d.queueDay == null
+        && d.note == '';
+    }
+    function scopedStudentReview(old, next, orderId, shopId) {
+      let review = next.review;
+      let stage = old.review.stage;
+      let changed = next.diff(old).affectedKeys();
+      let name = next.fileName;
+      return stage == 'correction'
+        ? review.stage == 'revised' && review.quote == null && review.note == ''
+          && changed.hasOnly(['review','updatedAt','fileName','storagePath','fileHash','documentStore','options','pricing','estimatedCost','attachments'])
+          && next.documentStore == 'hosted'
+          && name is string && name.size() > 0 && name.size() <= 255
+          && validScopedDocument(next, orderId, shopId) && validOrderOptions(next)
+          && (!changed.hasAny(['attachments']) || validAttachments(next)) && validScopedPrice(next, shopId)
+        : stage == 'quoted' && changed.hasOnly(['review','updatedAt'])
+          && (review.stage == 'approved' && review.quote == old.review.quote && review.note == old.review.note
+            || review.stage == 'declined' && review.quote == null && review.note == '');
+    }
+    function shopStaff(shopId) {
+      let assignment = /databases/$(database)/documents/shopStaff/$(request.auth.uid);
+      return signedIn() && exists(assignment) && get(assignment).data.shopId == shopId;
+    }
+    function counterPath(shopId, day) {
+      return /databases/$(database)/documents/shops/$(shopId)/counters/$(day);
+    }
+    function verifiedOrderPickup(orderId, shopId) {
+      return getAfter(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)/pickup/proof).data.verifiedAt == request.time;
+    }
+    function ownerCancels() {
+      return signedIn() && resource.data.ownerId == request.auth.uid
+        && resource.data.status == 'Pending' && request.resource.data.status == 'Cancelled'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','note','updatedAt'])
+        && validUpdated(request.resource.data)
+        && request.resource.data.note == '';
+    }
+    function staffChangesStatus(orderId, shopId) {
+      return request.resource.data.status != resource.data.status && shopStaff(shopId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','queue','queueDay','note','updatedAt','completedAt'])
+        && validUpdated(request.resource.data)
+        && (request.resource.data.status == 'Completed'
+          ? (!request.resource.data.keys().hasAny(['completedAt']) || recent(request.resource.data.completedAt))
+          : request.resource.data.get('completedAt',null) == resource.data.get('completedAt',null))
+        && validTransition(resource.data.status, request.resource.data.status)
+        && (request.resource.data.status != 'Completed' || verifiedOrderPickup(orderId, shopId))
+        && (request.resource.data.status != 'Ready for Pickup'
+          || !resource.data.keys().hasAny(['printedFiles'])
+          || resource.data.printedFiles.size() == resource.data.get('attachments',[]).size() + 1)
+        && request.resource.data.note is string && request.resource.data.note.size() <= 500
+        && (request.resource.data.status != 'Rejected' || request.resource.data.note.size() > 0)
+        && ((request.resource.data.status == 'Accepted'
+          && resource.data.get('review',{}).get('stage','approved') == 'approved'
+          && request.resource.data.queueDay is string
+          && request.resource.data.queueDay.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.queue is int && request.resource.data.queue > 0
+          && getAfter(counterPath(shopId, request.resource.data.queueDay)).data.last == request.resource.data.queue
+          && getAfter(counterPath(shopId, request.resource.data.queueDay)).data.orderId == orderId)
+          || (request.resource.data.status != 'Accepted'
+            && request.resource.data.queue == resource.data.queue
+            && request.resource.data.queueDay == resource.data.queueDay));
+    }
+    function staffChecksFile(shopId) {
+      return resource.data.status == 'Printing'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['printedFiles','updatedAt'])
+        && validPrintedFiles(request.resource.data.printedFiles, resource.data.get('attachments',[]).size())
+        && validUpdated(request.resource.data) && shopStaff(shopId);
+    }
+    function participantReviews(orderId, shopId) {
+      return signedIn() && request.resource.data.diff(resource.data).affectedKeys().hasAny(['review'])
+        && canReview(resource.data,request.resource.data)
+        && (request.auth.uid == resource.data.ownerId && scopedStudentReview(resource.data,request.resource.data,orderId,shopId)
+          || shopStaff(shopId) && staffReview(resource.data,request.resource.data));
+    }
+    function staffEstimatesPickup(shopId) {
+      return shopStaff(shopId)
+        && resource.data.status in ['Pending','Accepted','Printing']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expectedReadyAt','updatedAt'])
+        && validUpdated(request.resource.data)
+        && (request.resource.data.get('expectedReadyAt',null) == null
+          || (request.resource.data.expectedReadyAt is int
+            && request.resource.data.expectedReadyAt >= request.time.toMillis() - 60000
+            && request.resource.data.expectedReadyAt <= request.time.toMillis() + 604800000));
     }
     match /orders/{orderId} {
       allow get: if signedIn() && (!exists(/databases/$(database)/documents/orders/$(orderId)) || admin() || resource.data.ownerId == request.auth.uid);
@@ -248,6 +357,9 @@ service cloud.firestore {
     function verifiedPickup(parent, id) {
       return getAfter(/databases/$(database)/documents/$(parent)/$(id)/pickup/proof).data.verifiedAt == request.time;
     }
+    function validPickupCode(code) {
+      return code is string && code.matches('^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$');
+    }
     function readyForPickup(parent, status) {
       return parent == 'orders' && status == 'Ready for Pickup'
         || parent == 'serviceRequests' && status == 'Ready for pickup';
@@ -259,9 +371,6 @@ service cloud.firestore {
       }
       function requestAfter() {
         return getAfter(/databases/$(database)/documents/$(parent)/$(id)).data;
-      }
-      function validPickupCode(code) {
-        return code is string && code.matches('^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$');
       }
 
       // The customer sees the code. The shop learns whether it matches during collection.
@@ -402,14 +511,47 @@ service cloud.firestore {
       allow get: if signedIn() && request.auth.uid == uid;
       allow list, create, update, delete: if false;
     }
+    function validQueueStatus(d) {
+      return d.keys().hasOnly(['waiting','printing','checkedAt'])
+        && d.waiting is int && d.waiting >= 0 && d.waiting <= 10000
+        && d.printing is int && d.printing >= 0 && d.printing <= 10000
+        && recent(d.checkedAt);
+    }
+    function validSchedule(s) {
+      return s is map && s.keys().hasAll(['days','open','close','cutoff','closed'])
+        && s.keys().hasOnly(['days','open','close','cutoff','closed'])
+        && s.days is list && s.days.size() >= 1 && s.days.size() <= 7
+        && s.days.hasOnly([1,2,3,4,5,6,7]) && s.days.size() == s.days.toSet().size()
+        && s.open is int && s.close is int && s.open >= 0 && s.close <= 1439 && s.open < s.close
+        && (s.cutoff == null || (s.cutoff is int && s.cutoff >= s.open && s.cutoff <= s.close))
+        && s.closed is string && (s.closed == '' || s.closed.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})(,[0-9]{4}-[0-9]{2}-[0-9]{2}){0,13}$'));
+    }
+    function validPaperStock(stock) {
+      let papers = ['A4','Letter','Legal','A3','A5','B5','Folio','Tabloid','Custom'];
+      let available = stock.available;
+      let out = stock.out;
+      return stock.keys().hasOnly(['available','out']) && available is list && out is list
+        && available.hasOnly(papers) && out.hasOnly(papers) && !available.hasAny(out)
+        && available.size() == available.toSet().size() && out.size() == out.toSet().size();
+    }
+    function validSettings(d) {
+      return d.keys().hasAll(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version'])
+        && d.keys().hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock'])
+        && d.name is string && d.name.size() >= 2 && d.name.size() <= 100
+        && d.address is string && d.address.size() >= 2 && d.address.size() <= 300
+        && d.pickupHours is string && d.pickupHours.size() >= 2 && d.pickupHours.size() <= 200
+        && d.get('contactEmail','') is string && d.get('contactEmail','').size() <= 254
+        && (d.get('contactEmail','') == '' || d.contactEmail.matches('^[^ @]+@[^ @]+[.][^ @]+$'))
+        && d.get('facebookUrl','') is string && d.get('facebookUrl','').size() <= 2048
+        && (d.get('facebookUrl','') == '' || d.facebookUrl.matches('^https://(www[.]|m[.])?(facebook[.]com|fb[.]com)(/[^ ]*)?$'))
+        && d.get('ratesConfirmed',false) is bool
+        && (d.get('pickupSchedule',null) == null || validSchedule(d.pickupSchedule))
+        && (!d.keys().hasAny(['paperStock']) || validPaperStock(d.paperStock))
+        && d.acceptingOrders is bool && validRates(d.rates)
+        && d.retentionDays in [0,7,14,30] && d.version is int;
+    }
     match /queueStatus/{id} {
       allow get: if signedIn() && id == 'current';
-      function validQueueStatus(d) {
-        return d.keys().hasOnly(['waiting','printing','checkedAt'])
-          && d.waiting is int && d.waiting >= 0 && d.waiting <= 10000
-          && d.printing is int && d.printing >= 0 && d.printing <= 10000
-          && recent(d.checkedAt);
-      }
       allow create: if id == 'current' && admin() && validQueueStatus(request.resource.data);
       allow update: if id == 'current' && admin() && validQueueStatus(request.resource.data)
         && request.resource.data.checkedAt > resource.data.checkedAt;
@@ -417,42 +559,85 @@ service cloud.firestore {
     }
     match /shopSettings/{id} {
       allow read: if signedIn() && id == 'current';
-      function validSchedule(s) {
-        return s is map && s.keys().hasAll(['days','open','close','cutoff','closed'])
-          && s.keys().hasOnly(['days','open','close','cutoff','closed'])
-          && s.days is list && s.days.size() >= 1 && s.days.size() <= 7
-          && s.days.hasOnly([1,2,3,4,5,6,7]) && s.days.size() == s.days.toSet().size()
-          && s.open is int && s.close is int && s.open >= 0 && s.close <= 1439 && s.open < s.close
-          && (s.cutoff == null || (s.cutoff is int && s.cutoff >= s.open && s.cutoff <= s.close))
-          && s.closed is string && (s.closed == '' || s.closed.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})(,[0-9]{4}-[0-9]{2}-[0-9]{2}){0,13}$'));
-      }
-      function validPaperStock(stock) {
-        let papers = ['A4','Letter','Legal','A3','A5','B5','Folio','Tabloid','Custom'];
-        let available = stock.available;
-        let out = stock.out;
-        return stock.keys().hasOnly(['available','out']) && available is list && out is list
-          && available.hasOnly(papers) && out.hasOnly(papers) && !available.hasAny(out)
-          && available.size() == available.toSet().size() && out.size() == out.toSet().size();
-      }
-      function validSettings(d) {
-        return d.keys().hasAll(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version'])
-          && d.keys().hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock'])
-          && d.name is string && d.name.size() >= 2 && d.name.size() <= 100
-          && d.address is string && d.address.size() >= 2 && d.address.size() <= 300
-          && d.pickupHours is string && d.pickupHours.size() >= 2 && d.pickupHours.size() <= 200
-          && d.get('contactEmail','') is string && d.get('contactEmail','').size() <= 254
-          && (d.get('contactEmail','') == '' || d.contactEmail.matches('^[^ @]+@[^ @]+[.][^ @]+$'))
-          && d.get('facebookUrl','') is string && d.get('facebookUrl','').size() <= 2048
-          && (d.get('facebookUrl','') == '' || d.facebookUrl.matches('^https://(www[.]|m[.])?(facebook[.]com|fb[.]com)(/[^ ]*)?$'))
-          && d.get('ratesConfirmed',false) is bool
-          && (d.get('pickupSchedule',null) == null || validSchedule(d.pickupSchedule))
-          && (!d.keys().hasAny(['paperStock']) || validPaperStock(d.paperStock))
-          && d.acceptingOrders is bool && validRates(d.rates)
-          && d.retentionDays in [0,7,14,30] && d.version is int;
-      }
       allow create: if admin() && id == 'current' && validSettings(request.resource.data) && request.resource.data.version == 1;
       allow update: if admin() && id == 'current' && validSettings(request.resource.data) && request.resource.data.version == resource.data.version + 1;
       allow delete: if false;
+    }
+    match /shopStaff/{uid} {
+      allow get: if signedIn() && (uid == request.auth.uid || admin());
+      allow create: if admin() && request.resource.data.keys().hasOnly(['shopId'])
+        && request.resource.data.shopId is string
+        && existsAfter(/databases/$(database)/documents/shops/$(request.resource.data.shopId));
+      allow delete: if admin();
+    }
+    match /shops/{shopId} {
+      allow read: if signedIn();
+      allow create: if admin() && shopId.matches('^[a-f0-9-]{36}$')
+        && validSettings(request.resource.data) && request.resource.data.version == 1
+        && request.resource.data.retentionDays == 0;
+      allow update: if (admin() || shopStaff(shopId)) && validSettings(request.resource.data)
+        && request.resource.data.version == resource.data.version + 1 && request.resource.data.retentionDays == 0;
+      match /orders/{orderId} {
+        allow get: if signedIn() && (!exists(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId))
+          || resource.data.ownerId == request.auth.uid || shopStaff(shopId));
+        allow list: if signedIn() && (resource.data.ownerId == request.auth.uid || shopStaff(shopId));
+        allow create: if signedIn() && !admin() && !exists(/databases/$(database)/documents/shopStaff/$(request.auth.uid))
+          && validScopedOrder(request.resource.data,orderId,shopId);
+        allow update: if ownerCancels();
+        allow update: if staffChangesStatus(orderId, shopId);
+        allow update: if staffChecksFile(shopId);
+        allow update: if participantReviews(orderId, shopId);
+        allow update: if staffEstimatesPickup(shopId);
+        match /messages/{messageId} {
+          function participant() {
+            let order = get(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)).data;
+            return signedIn() && order.ownerId is string
+              && (order.ownerId == request.auth.uid || shopStaff(shopId));
+          }
+          allow read: if participant();
+          allow create: if participant() && request.resource.data.senderId == request.auth.uid
+            && request.resource.data.keys().hasOnly(['senderId','senderRole','text','createdAt'])
+            && request.resource.data.senderRole == (shopStaff(shopId) ? 'Shop' : 'Customer')
+            && request.resource.data.text is string && request.resource.data.text.size() <= 1000
+            && request.resource.data.text.matches('(?s).*[^[:space:]].*')
+            && request.resource.data.createdAt == request.time;
+        }
+        match /pickup/{record} {
+          function before() { return get(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)).data; }
+          function after() { return getAfter(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)).data; }
+          function owner() { return before().ownerId == request.auth.uid; }
+          allow get: if signedIn() && (record == 'secret' && owner()
+            || record == 'payment' && (owner() || shopStaff(shopId)));
+          allow create: if signedIn() && (
+            record == 'secret' && owner() && before().status == 'Ready for Pickup'
+              && request.resource.data.keys().hasOnly(['code']) && validPickupCode(request.resource.data.code)
+            || record == 'proof' && shopStaff(shopId) && before().status == 'Ready for Pickup' && after().status == 'Completed'
+              && request.resource.data.keys().hasOnly(['code','verifiedAt','staffId'])
+              && request.resource.data.verifiedAt == request.time && request.resource.data.staffId == request.auth.uid
+              && validPickupCode(request.resource.data.code)
+              && request.resource.data.code == get(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)/pickup/secret).data.code
+            || record == 'payment' && shopStaff(shopId) && after().status == 'Completed'
+              && request.resource.data.keys().hasOnly(['amount','paidAt','staffId'])
+              && request.resource.data.paidAt == request.time && request.resource.data.staffId == request.auth.uid
+              && request.resource.data.amount is int && request.resource.data.amount > 0 && request.resource.data.amount <= 200000000);
+        }
+      }
+      match /counters/{day} {
+        function validCounter(d) {
+          let order = getAfter(/databases/$(database)/documents/shops/$(shopId)/orders/$(d.orderId)).data;
+          return d.keys().hasOnly(['last','orderId']) && d.last is int && d.orderId is string
+            && order.status == 'Accepted' && order.queue == d.last && order.queueDay == day;
+        }
+        allow read: if shopStaff(shopId);
+        allow create: if shopStaff(shopId) && request.resource.data.last == 1 && validCounter(request.resource.data);
+        allow update: if shopStaff(shopId) && request.resource.data.last == resource.data.last + 1 && validCounter(request.resource.data);
+      }
+      match /queueStatus/{id} {
+        allow get: if signedIn() && id == 'current';
+        allow create: if shopStaff(shopId) && id == 'current' && validQueueStatus(request.resource.data);
+        allow update: if shopStaff(shopId) && id == 'current' && validQueueStatus(request.resource.data)
+          && request.resource.data.checkedAt > resource.data.checkedAt;
+      }
     }
     match /users/{uid}/devices/{deviceId} {
       allow read, delete: if signedIn() && request.auth.uid == uid;

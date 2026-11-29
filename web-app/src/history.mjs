@@ -1,3 +1,4 @@
+import { shopPath } from "./shop-scope.mjs";
 import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, startAfter, where } from "firebase/firestore";
 import { escapeHtml as e, validateOptions } from "./model.mjs";
 
@@ -36,7 +37,7 @@ export class OrderHistory {
       rows = matches.slice(offset, offset + 25);
       cursor = matches.length > offset + rows.length ? offset + rows.length : null;
     } else if (requestId) {
-      const snap = await getDocFromServer(doc(backend.db, "orders", requestId));
+      const snap = await getDocFromServer(doc(backend.db, ...shopPath(state.shopId, "orders", requestId)));
       if (snap.exists()) rows = [{ id: snap.id, ...snap.data() }];
     } else {
       const terms = [
@@ -45,7 +46,7 @@ export class OrderHistory {
         ...(until === null ? [] : [where("createdAt", "<=", until)]),
         orderBy("createdAt", "desc"), ...(append && this.cursor ? [startAfter(this.cursor)] : []), limit(26)
       ];
-      const snap = await getDocsFromServer(query(collection(backend.db, "orders"), ...terms));
+      const snap = await getDocsFromServer(query(collection(backend.db, ...shopPath(state.shopId, "orders")), ...terms));
       rows = snap.docs.slice(0, 25).map(d => ({ id: d.id, ...d.data() }));
       cursor = snap.size > 25 ? snap.docs[24] : null;
     }
@@ -65,7 +66,7 @@ export class OrderHistory {
     this.stop = null;
     this.watchId = id;
     if (!id) return;
-    this.stop = onSnapshot(doc(backend.db, "orders", id), snapshot => {
+    this.stop = onSnapshot(doc(backend.db, ...shopPath(state.shopId, "orders", id)), snapshot => {
       if (this.watchId !== id) return;
       if (snapshot.exists()) this.saved.set(id, { id, ...snapshot.data() });
       else this.saved.delete(id);

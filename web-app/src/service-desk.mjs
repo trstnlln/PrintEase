@@ -1,3 +1,4 @@
+import { shopPath } from "./shop-scope.mjs";
 import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter, where } from "firebase/firestore";
 import * as demo from "./db.mjs";
 import { escapeHtml as e, MAX_FILE_MB, pesos } from "./model.mjs";
@@ -60,7 +61,7 @@ export class ServiceDesk {
 
   syncAccount(state, backend) {
     const session = state.session;
-    const key = session ? [state.mode, session.uid, session.admin, state.online].join("/") : "";
+    const key = session ? [state.mode, state.shopId, session.uid, session.admin, state.online].join("/") : "";
     if (this.accountKey === key) return;
     this.stopAccount?.();
     this.accountKey = key;
@@ -73,7 +74,7 @@ export class ServiceDesk {
     this.reads = new Map();
     const stops = [];
     this.stopAccount = () => stops.forEach(stop => stop());
-    if (!session) return;
+    if (!session || state.shopId) return;
     const apply = fn => value => {
       if (key !== this.accountKey) return;
       fn(value);
@@ -200,11 +201,12 @@ export class ServiceDesk {
     const id = ["service-detail", "order-messages"].includes(route) ? state.selected : "";
     const session = state.session;
     const active = session && ["services", "service-new", "service-detail", "order-messages"].includes(route);
-    const key = session ? JSON.stringify([state.mode, session.uid, session.admin, active ? route : "", id]) : "";
+    const key = session ? JSON.stringify([state.mode, state.shopId, session.uid, session.admin, active ? route : "", id]) : "";
     if (this.key === key) return;
     this.stop();
     this.key = key;
     this.backend = backend;
+    this.shopId = state.shopId;
     this.session = session;
     this.local = state.mode === "demo";
     this.kind = kind;
@@ -284,7 +286,7 @@ export class ServiceDesk {
           this.loading = false;
         }), error));
       }
-      this.messageSource = query(collection(db, kind, id, "messages"), orderBy("createdAt", "desc"));
+      this.messageSource = query(collection(db, ...shopPath(state.shopId, kind, id, "messages")), orderBy("createdAt", "desc"));
       unsub.push(onSnapshot(query(this.messageSource, limit(101)), { includeMetadataChanges: true }, handle(snapshot => {
         if (!this.threadVerified && snapshot.metadata.fromCache) return;
         this.threadVerified = true;
@@ -455,10 +457,10 @@ export class ServiceDesk {
       await this.localActivity(this.kind, this.id, this.request.ownerId, field);
       await this.reloadDemo();
     } else {
-      const ref = doc(collection(this.backend.db, this.kind, this.id, "messages"));
+      const ref = doc(collection(this.backend.db, ...shopPath(this.shopId, this.kind, this.id, "messages")));
       await runTransaction(this.backend.db, async tx => {
         if ((await tx.get(ref)).exists()) return;
-        const parent = this.enhanced ? (await tx.get(doc(this.backend.db, this.kind, this.id))).data() : null;
+        const parent = this.enhanced && !this.shopId ? (await tx.get(doc(this.backend.db, this.kind, this.id))).data() : null;
         tx.set(ref, { ...sender, createdAt: serverTimestamp() });
         if (parent) this.activityUpdate(tx, this.kind, this.id, parent.ownerId, field);
       });

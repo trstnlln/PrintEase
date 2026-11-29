@@ -10,6 +10,7 @@ import { OrderHistory, historyView } from "./history.mjs";
 import { ServiceDesk, serviceView, inboxView, adminPriorities } from "./service-desk.mjs";
 import * as db from "./db.mjs";
 import { PreviewDialog } from "./preview-dialog.mjs";
+import { ShopDirectory, directoryView } from "./shop-directory.mjs";
 import { handoutName, handoutOptions, printedSides, slideLayouts, slidesPerSide } from "./handout.mjs";
 import {pushState,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
 const FILE_PREPARATION_MS = 20_000;
@@ -22,6 +23,7 @@ class PrintEase {
     this.services = new ServiceDesk(() => this.render());
     this.pickup = new PickupDesk(() => this.render());
     this.history = new OrderHistory();
+    this.directory = new ShopDirectory(() => this.render());
     this.baseOrders = [];
     this.retentionTimer = setInterval(() => this.s.online && this.services.runRetention(this.s.settings), 15 * 60000);
     this.deskVisibility = () => {
@@ -73,7 +75,7 @@ class PrintEase {
     this.baseOrders = [];
     const generation = ++this.generation;
     this.closeModal();
-    this.s = { ...this.s, mode, session: null, orders: [], settings: defaultShop(), reviewAvailable: false, paperSizesAvailable: false, printToolsAvailable: false, submitted: null, queueStatus: null, settingsError: null, shopEdit: null, ready: false, syncError: null, route: "home", draft: freshDraft(), auth: { ...this.s.auth, password: "" } };
+    this.s = { ...this.s, mode, session: null, orders: [], settings: defaultShop(), shopId: "", shopsAvailable: false, reviewAvailable: false, paperSizesAvailable: false, printToolsAvailable: false, submitted: null, queueStatus: null, settingsError: null, shopEdit: null, ready: false, syncError: null, route: "home", draft: freshDraft(), auth: { ...this.s.auth, password: "" } };
     try {
       localStorage.setItem("pe_mode", mode);
     } catch {
@@ -82,22 +84,29 @@ class PrintEase {
     const change = (snapshot) => {
       if (generation !== this.generation) return;
       const old = this.s.session;
-      const newlyReady = old?.uid === snapshot.session?.uid && this.s.orders.some((o) => o.status !== "Ready for Pickup" && snapshot.orders.some((n) => n.id === o.id && n.status === "Ready for Pickup"));
-      if (old?.uid !== snapshot.session?.uid || old?.admin !== snapshot.session?.admin) this.history.reset();
+      const newAccount = old?.uid !== snapshot.session?.uid;
+      const newShop = (old?.shopId || "") !== (snapshot.session?.shopId || "");
+      const newlyReady = !newAccount && !newShop && this.s.orders.some((o) => o.status !== "Ready for Pickup" && snapshot.orders.some((n) => n.id === o.id && n.status === "Ready for Pickup"));
+      if (newAccount || newShop || old?.admin !== snapshot.session?.admin) this.history.reset();
       this.baseOrders = snapshot.orders ?? [];
       this.s = { ...this.s, ...snapshot, orders: this.history.combined(this.baseOrders) };
-      if (old?.uid !== snapshot.session?.uid) {
+      if (newAccount) {
         this.s.push={...this.s.push,syncing:true};
         reconcilePushUser(snapshot.session?.uid).then(value=>{if(generation===this.generation){this.s.push={...value,message:null};this.render();}}).catch(()=>{});
+      }
+      if (newAccount || newShop) {
+        this.preparation?.abort();
         this.closeModal();
         this.s.draft = freshDraft();
+        this.s.draftWarning = null;
+        this.s.requestError = null;
         this.s.submitted = null;
         this.s.auth.password = "";
         this.s.auth.register = false;
         if (snapshot.session) {
-          const uid = snapshot.session.uid;
+          const key = this.draftKey;
           this.loadDraft().then(() => {
-            if (this.s.session?.uid === uid) this.render();
+            if (this.draftKey === key) this.render();
           });
           this.routeFromHash();
         } else this.s.route = "home";
@@ -123,7 +132,7 @@ class PrintEase {
   routeFromHash() {
     const hash = location.hash.slice(1);
     const [route, id] = hash.split("/");
-    this.s.route = ["home", "orders", "account", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "history"].includes(route) ? route : "home";
+    this.s.route = ["home", "orders", "account", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "history", "shops"].includes(route) ? route : "home";
     if (["detail", "service-detail", "order-messages"].includes(route)) {
       try {
         this.s.selected = decodeURIComponent(id || "");
@@ -132,10 +141,16 @@ class PrintEase {
       }
     }
     if (route === "settings" && !this.s.session?.admin) this.s.route = "account";
+    if (route === "shops" && !this.canOpenShops()) this.s.route = "home";
+    if (this.s.shopId && ["services", "service-new", "service-detail"].includes(route)) this.s.route = "home";
     if (this.s.session?.admin && this.s.route === "request") this.s.route = "orders";
   }
+  canOpenShops() {
+    return this.s.shopsAvailable && this.s.session && (this.s.session.manageShops || !this.s.session.admin);
+  }
   go(route, id = "") {
-    if (this.s.busy) return;
+    if (this.s.busy || (route === "shops" && !this.canOpenShops())) return;
+    if (this.s.shopId && ["services", "service-new", "service-detail"].includes(route)) return;
     if (route === "settings") {
       if (!this.s.session?.admin) return;
       this.s.shopEdit = structuredClone(this.s.settings);
@@ -155,6 +170,7 @@ class PrintEase {
     } catch {
     }
     const s = this.s;
+    this.directory.sync(s, this.backend);
     this.services.syncAccount(s, this.backend);
     this.services.sync(s, this.backend);
     this.history.watch(s, this.backend, this.baseOrders, () => {
@@ -162,7 +178,7 @@ class PrintEase {
       this.render();
     });
     this.pickup.sync(s, this.backend, this.services);
-    s.securePickup = this.pickup.available || this.pickup.checking;
+    s.securePickup = !!s.shopId || this.pickup.available || this.pickup.checking;
     const collectionCard = pickupCard(this.pickup, s);
     const retentionKey = s.session?.admin && this.services.enhanced && s.online ? [s.session.uid, s.settings?.retentionDays].join("/") : "";
     if (this.retentionKey !== retentionKey) {
@@ -173,7 +189,7 @@ class PrintEase {
     const oldThread = this.root.querySelector(".service-messages");
     const threadScroll = oldThread && oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop > 24 ? oldThread.scrollTop : null;
     const servicesWereOpen = this.root.querySelector(".shop-services[open]") !== null;
-    this.root.innerHTML = s.session ? shell(s, isService ? serviceView(s, this.services, collectionCard) : s.route === "history" ? historyView(s, this.history) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s, collectionCard) : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services))) : authView(s);
+    this.root.innerHTML = s.session ? shell(s, s.route === "shops" && this.canOpenShops() ? directoryView(s, this.directory) : isService ? serviceView(s, this.services, collectionCard) : s.route === "history" ? historyView(s, this.history) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s, collectionCard) : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services))) : authView(s);
     const thread = this.root.querySelector(".service-messages");
     if (thread) thread.scrollTop = threadScroll ?? thread.scrollHeight;
     const services = this.root.querySelector(".shop-services");
@@ -229,6 +245,21 @@ class PrintEase {
     event.preventDefault();
     if (this.s.busy && !["close-modal", "cancel-preparation"].includes(action)) return;
     switch (action) {
+      case "open-shops":
+        return this.go("shops");
+      case "reload-shops":
+        if (this.canOpenShops() && !this.directory.loading) return this.directory.load();
+        return;
+      case "select-shop": {
+        if (!this.canOpenShops() || this.s.session.admin) return;
+        const selected = await this.action(async () => {
+          if (this.s.draft.pdf && !(await this.saveDraft(true))) throw new Error("Finish or discard your draft before switching shops.");
+          await this.backend.selectShop(node.dataset.id);
+          return true;
+        });
+        if (selected) this.go("home");
+        return;
+      }
       case "service-pick-file":
         document.getElementById(node.dataset.side === "back" ? "service-file-back" : "service-file")?.click();
         return;
@@ -275,7 +306,7 @@ class PrintEase {
         return this.action(async()=>{try{this.s.push={...await pending,message:"Alerts enabled on this device. Delivery depends on your connection and device settings."};}catch(error){this.s.push.message=error.message;}},"push");
       }
       case "push-disable": return this.action(async()=>{await disablePush(this.backend.auth?.currentUser);this.s.push={...await pushState(this.s.session.uid),message:"Alerts are off on this device."};});
-      case "push-notify": return this.action(async()=>{const result=await pushRequest(this.backend.auth?.currentUser,"notify/"+encodeURIComponent(node.dataset.id));this.toast(pickupAlertMessage(result));});
+      case "push-notify": if (this.s.shopId) return; return this.action(async()=>{const result=await pushRequest(this.backend.auth?.currentUser,"notify/"+encodeURIComponent(node.dataset.id));this.toast(pickupAlertMessage(result));});
       case "push-test":
         return this.action(async () => {
           const result = await pushRequest(this.backend.auth?.currentUser, "test");
@@ -511,6 +542,10 @@ class PrintEase {
   }
   onInput(event) {
     const target = event.target;
+    if (target?.dataset?.shopField) {
+      this.directory.form[target.dataset.shopField] = target.value;
+      return;
+    }
     if (!target || target.disabled) return;
     const id = target.id;
     if (["history-id","history-from","history-until"].includes(id)) {
@@ -695,6 +730,14 @@ class PrintEase {
 
   async onSubmit(event) {
     const serviceForm = event.target;
+    if (serviceForm.id === "add-shop-form") {
+      event.preventDefault();
+      if (!this.canOpenShops() || !this.s.session.manageShops) return;
+      for (const input of serviceForm.querySelectorAll("[data-shop-field]")) {
+        this.directory.form[input.dataset.shopField] = input.value;
+      }
+      return this.action(async () => { await this.directory.add(); this.toast("Printing shop added."); });
+    }
     if (serviceForm.id === "history-search") {
       event.preventDefault();
       return this.loadHistory();
@@ -751,7 +794,7 @@ class PrintEase {
           if (this.s.mode === "live") {
             try {
               const version = (order.review?.version ?? -1) + 1;
-              await pushRequest(this.backend.auth?.currentUser, "review/" + encodeURIComponent(order.id) + "/" + version);
+              if (!this.s.shopId) await pushRequest(this.backend.auth?.currentUser, "review/" + encodeURIComponent(order.id) + "/" + version);
             } catch { /* The saved update stays visible in Orders if push is unavailable. */ }
           }
           this.toast(savedMessage);
@@ -792,7 +835,8 @@ class PrintEase {
     });
   }
   get draftKey() {
-    return `draft-${this.s.mode}-${this.s.session?.uid || "none"}`;
+    const shop = this.s.shopId ? `-${this.s.shopId}` : "";
+    return `draft-${this.s.mode}-${this.s.session?.uid || "none"}${shop}`;
   }
   async loadDraft() {
     const key = this.draftKey;
@@ -1075,6 +1119,7 @@ class PrintEase {
     if(next==='Completed'){
       if (this.pickup.checking) return this.toast("Checking pickup settings. Try again in a moment.");
       if (this.pickup.available) return this.openPickup("orders", order);
+      if (this.s.shopId) return this.toast("Connect to load the private pickup code.");
       this.openModal(`<div class="dialog-content stack"><h2>Verify collection</h2><p class="small">Ask the customer for the six-character code shown on their request before handing over the prints.</p><label>Collection code<input id="collection-code" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Enter student’s code"></label><div class="dialog-actions"><button class="button outline" data-action="close-modal">Go back</button><button class="button" data-action="collect-confirm" data-id="${e(order.id)}" disabled>Confirm collection</button></div></div>`);return;
     }
 
@@ -1084,7 +1129,7 @@ class PrintEase {
     }
     this.confirm(next === "Cancelled" ? "Cancel this request?" : next === "Accepted" ? "Accept this request?" : `Mark as ${next}?`, next === "Cancelled" ? "The shop will no longer process this PDF. You can submit a new request later." : next === "Accepted" ? "Check the PDF, page count and printing preferences. A unique queue number will be assigned." : "Make sure the document is ready for the next step before confirming.", "Confirm", async () => {
       await this.backend.transition(order.id, next);
-      if(next==="Ready for Pickup"&&this.s.mode!=="demo"){
+      if(next==="Ready for Pickup"&&this.s.mode!=="demo"&&!this.s.shopId){
         try {
           const result = await pushRequest(this.backend.auth?.currentUser, "notify/" + encodeURIComponent(order.id));
           if (result.failed || result.expired || result.invalid || result.untracked) {

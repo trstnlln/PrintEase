@@ -103,6 +103,33 @@ test('submitted PDFs cannot be deleted by students', async () => {
 });
 
 const settings = (version=1) => ({name:'Nearby print shop',address:'Near BSU Alangilan campus',pickupHours:'Confirm pickup hours with the shop',acceptingOrders:true,rates:{bw:4,color:12,legalExtra:2},retentionDays:0,version});
+test('the platform alone manages shop assignments and staff access stays inside one shop', async () => {
+ const shopA='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa',shopB='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ const owner=admin().firestore(),customer=env.authenticatedContext('scope-customer').firestore();
+ const staff=env.authenticatedContext('scope-staff').firestore();
+ const a=db=>doc(db,'shops',shopA),b=db=>doc(db,'shops',shopB);
+ const assignment=db=>doc(db,'shopStaff/scope-staff');
+ await assertFails(setDoc(a(customer),settings()));
+ await assertSucceeds(setDoc(a(owner),settings()));
+ await assertSucceeds(setDoc(b(owner),settings()));
+ await assertFails(setDoc(assignment(staff),{shopId:shopA}));
+ await assertSucceeds(setDoc(assignment(owner),{shopId:shopA}));
+ await assertFails(setDoc(assignment(owner),{shopId:shopB}));
+ await assertFails(getDoc(assignment(customer)));
+ await assertSucceeds(getDoc(assignment(staff)));
+ await assertFails(updateDoc(b(staff),{version:2,acceptingOrders:false}));
+ await assertSucceeds(updateDoc(a(staff),{version:2,acceptingOrders:false}));
+ const id='scope-test-order', target=doc(customer,'shops',shopA,'orders',id),hash='b'.repeat(64);
+ const request={...order(id),ownerId:'scope-customer',pricing:{bw:4,color:12,legalExtra:2},estimatedCost:24,
+  documentStore:'hosted',fileHash:hash,storagePath:`hosted/shops/${shopA}/scope-customer/${id}/${hash}.pdf`};
+ await assertFails(setDoc(target,request));
+ await assertSucceeds(updateDoc(a(staff),{version:3,acceptingOrders:true}));
+ await assertFails(setDoc(target,{...request,storagePath:request.storagePath.replace(shopA,shopB)}));
+ await assertSucceeds(setDoc(target,request));
+ await assertSucceeds(getDoc(doc(staff,'shops',shopA,'orders',id)));
+ await assertFails(getDoc(doc(owner,'shops',shopA,'orders',id)));
+ await assertFails(updateDoc(doc(staff,'shops',shopA,'orders',id),{status:'Completed'}));
+});
 test('page selections are priced by selected pages; overlapping or forged ranges are rejected',async()=>{
  const db=student().firestore(),base=order('ranges');
  const options={...base.options,pages:10,pageRanges:[{start:1,end:3},{start:5,end:5}],selectedPages:4};

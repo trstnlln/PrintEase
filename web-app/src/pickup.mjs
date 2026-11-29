@@ -1,10 +1,11 @@
+import { shopPath } from "./shop-scope.mjs";
 import { doc, getDocFromServer, onSnapshot, runTransaction, serverTimestamp } from "firebase/firestore";
 import * as storage from "./db.mjs";
 import { escapeHtml as e, pesos } from "./model.mjs";
 
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ready = (kind, status) => status === (kind === "orders" ? "Ready for Pickup" : "Ready for pickup");
-const keyFor = (kind, id, record) => ["pickup", kind, id, record].join("/");
+const keyFor = (kind, id, record, shopId = "") => ["pickup", ...shopPath(shopId, kind, id, record)].join("/");
 const privateCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), n => alphabet[n & 31]).join("");
 export const normalizePickupCode = value => value.toUpperCase().replace(/[\s-]/g, "");
 export const validPickupCode = value => /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/.test(normalizePickupCode(value));
@@ -19,9 +20,10 @@ export class PickupDesk {
 
   sync(state, backend, service) {
     this.backend = backend;
+    this.shopId = state.shopId;
     const session = state.session;
     const local = state.mode === "demo";
-    const account = session ? [local, session.uid, session.admin, state.online].join("/") : "";
+    const account = session ? [local, state.shopId, session.uid, session.admin, state.online].join("/") : "";
     if (account !== this.account) {
       this.account = account;
       this.available = local && !!session;
@@ -82,7 +84,7 @@ export class PickupDesk {
   }
 
   ref(kind, id, record) {
-    return doc(this.backend.db, kind, id, "pickup", record);
+    return doc(this.backend.db, ...shopPath(this.shopId, kind, id, "pickup", record));
   }
 
   async loadCode(kind, id, uid, local, online) {
@@ -95,7 +97,7 @@ export class PickupDesk {
       await storage.request(store.put({ id: key, code }));
       return code;
     });
-    const cached = keyFor(kind, id, "secret/" + uid);
+    const cached = keyFor(kind, id, "secret/" + uid, this.shopId);
     if (!online) {
       const record = await storage.get("settings", cached);
       if (record) return record.code;
@@ -124,7 +126,7 @@ export class PickupDesk {
       return demoFinish();
     }
     const db = this.backend.db;
-    const target = doc(db, kind, request.id);
+    const target = doc(db, ...shopPath(this.shopId, kind, request.id));
     const proof = this.ref(kind, request.id, "proof");
     const staffId = this.session.uid;
     try {

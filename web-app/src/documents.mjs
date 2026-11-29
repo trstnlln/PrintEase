@@ -1,4 +1,5 @@
 import {MAX_BYTES,MAX_FILE_MB,timeout} from './model.mjs';
+import {shopDocumentKey,validShopId} from './shop-scope.mjs';
 const UPLOAD_TIMEOUT_MS = 150000;
 export const DOCUMENT_ORIGIN='https://printease-campus.consideratefennel8.chatgpt.site';
 export class HostedDocuments {
@@ -8,12 +9,15 @@ export class HostedDocuments {
   if(response.ok)return response;let data;try{data=await response.json();}catch{}
   const error=new Error(data?.error?.message||'The PDF could not transfer. Keep this draft and try again.');error.code=data?.error?.code||'document/transfer-failed';throw error;
  }
- async upload(user,draft,progress,orderId=null){
+ async upload(user,draft,progress,orderId=null,shopId=''){
   if(!/^[a-f0-9]{64}$/.test(draft.pdf?.sha256||''))throw new Error('Choose the PDF again before sending.');
   if(orderId&&!/^[A-Za-z0-9_-]{1,128}$/.test(orderId))throw new Error('This request ID is invalid.');
+  if(shopId&&(!validShopId(shopId)||!orderId))throw new Error('Choose a shop before sending this request.');
   const path = orderId ? orderId+'/'+draft.pdf.sha256 : draft.pdf.sha256;
-  const headers=await this.headers(user),url=this.baseUrl+'/api/uploads/'+path;
-  const stored = {documentStore:'hosted',fileHash:draft.pdf.sha256,storagePath:`hosted/${user.uid}/${path}.pdf`};
+  const prefix=shopId ? '/api/shops/'+shopId : '/api';
+  const headers=await this.headers(user),url=this.baseUrl+prefix+'/uploads/'+path;
+  const stored = {documentStore:'hosted',fileHash:draft.pdf.sha256,storagePath:shopId
+   ? shopDocumentKey(shopId,user.uid,orderId,draft.pdf.sha256) : `hosted/${user.uid}/${path}.pdf`};
   // Reuse only a server-confirmed file with the same authenticated scope and hash.
   if (this.request) {
    const prior = await timeout(this.request(url,{method:'HEAD',headers,cache:'no-store'}),8000).catch(()=>null);
@@ -50,8 +54,9 @@ export class HostedDocuments {
   if(bytes.length>MAX_BYTES)throw new Error(`The document exceeds ${MAX_FILE_MB} MB.`);
   return bytes;
  }
- async bytes(user,order,index=0){
-  const response=await this.response(await timeout(this.request(this.baseUrl+'/api/documents/'+encodeURIComponent(order.id)+(index ? '?file='+index : ''),{headers:await this.headers(user),cache:'no-store'}),60000));
+ async bytes(user,order,index=0,shopId=''){
+  const prefix=shopId ? '/api/shops/'+encodeURIComponent(shopId) : '/api';
+  const response=await this.response(await timeout(this.request(this.baseUrl+prefix+'/documents/'+encodeURIComponent(order.id)+(index ? '?file='+index : ''),{headers:await this.headers(user),cache:'no-store'}),60000));
   const bytes=new Uint8Array(await response.arrayBuffer());if(bytes.length>MAX_BYTES)throw new Error(`The document exceeds ${MAX_FILE_MB} MB.`);return bytes;
  }
 }

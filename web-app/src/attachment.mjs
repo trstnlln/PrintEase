@@ -46,14 +46,14 @@ export function sameAttachments(first = [], second = []) {
   });
 }
 
-export async function uploadRequestFiles(uploader, user, draft, progress, orderId) {
+export async function uploadRequestFiles(uploader, user, draft, progress, orderId, shopId = "") {
   const files = [draft, ...(draft.attachments ?? [])];
   let primary;
   for (const [index, file] of files.entries()) {
     let stored;
     const report = fraction => progress((index + fraction) / files.length, { index, total: files.length, name: file.pdf.name, fraction });
     report(0);
-    try { stored = await uploader.upload(user, file, report, orderId); }
+    try { stored = await uploader.upload(user, file, report, orderId, shopId); }
     catch (error) {
       if (files.length === 1) throw error;
       const failure = new Error(`File ${index + 1} of ${files.length} (${file.pdf.name}) could not send. ${error.message} Retry to continue.`);

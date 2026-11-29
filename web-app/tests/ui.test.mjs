@@ -87,6 +87,43 @@ test('installation guide provides Android Chrome and iPhone Safari steps',async 
  assert.match(dialog.textContent,/Live orders need an internet connection/);
 });
 
+test('only the platform administrator can add shops and customers can choose a shop', async t => {
+ const app = await setup(t);
+ const rows = [];
+ app.backend.shops = async () => [...rows];
+ app.backend.createShop = async (id, profile, staffUid) => {
+  assert.ok(app.s.session.manageShops);
+  assert.equal(staffUid, 'print-staff-uid');
+  rows.push({id,...profile});
+ };
+ await app.backend.login(true);
+ app.s.session.manageShops = true;
+ app.s.shopsAvailable = true;
+ app.go('account');
+ const click = selector => app.onClick({target: document.querySelector(selector),preventDefault(){}});
+ await click('[data-action="open-shops"]');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ const form = document.getElementById('add-shop-form');
+ assert.ok(form);
+ for (const [name,value] of Object.entries({name:'Rehearsal Shop',address:'Pickup near campus',pickupHours:'8 AM–5 PM',staffUid:'print-staff-uid'})) {
+  const input = form.elements.namedItem(name);
+  input.value = value;
+  app.onInput({target:input});
+ }
+ await app.onSubmit({target:form,preventDefault(){}});
+ assert.equal(rows.length,1);
+ assert.match(document.body.textContent,/Rehearsal Shop/);
+ await app.backend.login(false);
+ app.go('shops');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(document.getElementById('add-shop-form'),null);
+ app.backend.selectShop = async id => { assert.equal(id, rows[0].id); app.s.shopId = id; app.s.settings = rows[0]; };
+ await click('[data-action="select-shop"]');
+ assert.equal(app.s.route,'home');
+ assert.match(document.body.textContent,/Rehearsal Shop/);
+ assert.equal(document.querySelector('a[href="#service-new"]'),null);
+});
+
 test('page selection updates the quote without replacing the focused field and rejects invalid ranges',async t=>{
  const app=await setup(t);await app.backend.login(false);app.s.draft.pdf={name:'Ten.pdf',pages:10,bytes:100};app.s.draft.options={...defaults(),pages:10};app.go('request');const input=document.getElementById('page-ranges');input.focus();input.value='1-3, 5';app.onInput({target:input});assert.equal(document.getElementById('summary-total').textContent,'₱8.00');assert.equal(document.getElementById('page-ranges'),input);input.value='11';app.onInput({target:input});assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.match(document.getElementById('range-help').textContent,/between 1 and 10/);
 });

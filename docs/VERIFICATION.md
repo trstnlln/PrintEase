@@ -24,15 +24,24 @@ Install **PrintEase Demo** ahead of time. Use **Continue as customer**, submit t
 
 Build the demo in Android Studio with the `demoDebug` variant or run `./gradlew :app:assembleDemoDebug`. The APK is at `app/build/outputs/apk/demo/debug/app-demo-debug.apk` and in the **android-reports-and-demo** workflow artifact. [GitHub Actions](https://github.com/trstnlln/PrintEase/actions/workflows/verify.yml)
 
+### Rehearse with more than one shop
+
+1. The Firebase project owner publishes the current [Firestore rules](../firebase/firestore.rules) to the default database. Check the existing orders index under **Indexes**. [Firebase setup](FIREBASE_SETUP.md)
+2. Have the staff member sign in once with a separate PrintEase account. Copy that account's UID from Firebase Authentication → Users. The PrintEase administrator uses **Account → Manage printing shops → Add a printing shop** to enter the name, address, hours, and staff UID.
+3. That staff member signs in again on the shop PC and checks the shop name on the queue. In **Account**, confirm its rates and accepting status.
+4. On Android Chrome, choose the added shop in **Change print shop**. Check the destination on the request screen, send the sample, and confirm the request appears in that shop’s queue. Send another sample to Nano and compare the two queues. In **Orders**, switch to the shop the order was sent to when looking up its status.
+
+The live website supports orders, file preview and printing, separate queues, in-order chat, pickup verification and recording counter payments for added shops. The native APK uses the original Nano workspace. Other services, background pickup alerts and automated PDF retention are available only in that original workspace.
+
 ## Automated checks on November 29, 2026
 
 | Area | Result |
 | --- | --- |
 | Android host tests | 54 passed across Kotlin models, repositories, Compose UI and Google credential configuration |
 | Android builds and lint | `demoDebug`, `liveDebug` and the demo instrumentation APK built. Lint reported 0 errors and 45 warnings |
-| Web and Worker | 93 tests passed. The built site served its versioned assets and install icons with the expected sizes, and protected the private document endpoint |
-| Firebase rules | 25 tests passed using Firebase emulators |
-| Firebase Web SDK integration | One scenario passed with private PDF upload and download, customer/staff chat, queue transitions, quote approval, wrong and correct pickup codes, payment visibility and retention |
+| Web and Worker | 94 tests passed. The built site served its versioned assets and install icons with the expected sizes, and protected the private document endpoint |
+| Firebase rules | 26 tests passed using Firebase emulators, including shop assignment and access isolation |
+| Firebase Web SDK integration | One scenario passed with private file transfer, chat, quote approval, pickup verification, payment visibility, Nano retention, and independent queues and access checks across two added shops |
 | Optional Firebase Functions | 3 tests passed, including SDK registration of the handlers |
 
 The integration run used emulator accounts and an in-memory object store. The hosted status endpoint reported that file storage was ready with a 15 MB limit. Live Google sign-in, deployment of Firestore rules, Android file picker and PDF rendering on a physical phone, and printing on the shop PC remain rehearsal checks. The local `liveDebug` build used the setup screen because the project's configuration file was absent. Android device tests were compiled. Browser layout and device-level alerts still need checks on the presentation devices.

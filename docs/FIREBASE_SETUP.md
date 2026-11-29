@@ -52,6 +52,8 @@ npx firebase deploy --only firestore:rules,firestore:indexes --project printease
 
 Alternatively, open the existing database → Rules, replace the editor with the full contents of [`firebase/firestore.rules`](../firebase/firestore.rules), and click Publish. Use the current `kotlin-native` version. Do not use blanket `allow read, write: if true` rules.
 
+The current rules enable **Account → Manage printing shops** in the live website for PrintEase administrators. Assign staff using the UID of their existing Authentication account. Create that account by signing in to PrintEase first. The assignment created by the app grants access to that shop’s queue. Use `admins/<uid>` only for the PrintEase administrator role.
+
 The orders list needs this collection-scope composite index on `orders`:
 
 | Field | Direction |
