@@ -40,7 +40,7 @@ The backend checks body size, PDF signature and SHA-256. Page counting and full 
 
 New orders include `documentStore: "hosted"` and `fileHash`. Older Firebase Storage orders remain readable through the legacy SDK if their original bucket is available. Firebase Storage/CORS setup is unnecessary for new hosted PDFs.
 
-There is currently no automatic removal or orphan cleanup for hosted PDFs. The settings screen shows retention Off. Uploads whose order write fails remain private and reusable on retry; a deliberate authenticated retention/admin deletion workflow is future work. Managed storage has hosting quotas/terms; this avoids a Firebase Blaze requirement, not every possible hosting limit.
+The signed-in shop web app checks for expired completed and cancelled attachments when retention is enabled in Shop Settings. It also checks for abandoned uploads. An interrupted upload stays private and reusable within the grace period. Follow [the retention procedure](../docs/SHOP_OPERATIONS.md#pdf-retention) for timing and configuration.
 
 ## Build and deploy
 
@@ -69,7 +69,7 @@ Physical iPhone Safari testing and the real Google account chooser remain device
 
 The default shop display name is **Nano Print Alangilan**, near BSU Alangilan. The owner provided Neptune St., Golden Country Homes, Alangilan, Batangas City and hours 6:00 AM–10:00 PM; opening days and actual prices remain unconfirmed. Details, pickup hours, rates and accepting-orders status are editable by the administrator. Selected pages determine the printed-side charge; duplex reduces sheets, not charged sides. Each order keeps its submitted quote.
 
-Live actions require internet over Wi-Fi or cellular data. Bluetooth is not used. Payment and pickup happen at the physical shop. There is no online payment or direct printer integration. Opt-in web push supports compatible browsers, including iPhone Home Screen apps on iOS 16.4 or later. Android uses periodic WorkManager checks, which may be delayed by the OS; optional FCM functions are separate. Up to 500 live orders load; extended use needs pagination/archive management.
+Live actions require internet over Wi-Fi or cellular data. Bluetooth is not used. Payment and pickup happen at the physical shop. There is no online payment or direct printer integration. Opt-in web push supports compatible browsers, including iPhone Home Screen apps on iOS 16.4 or later. Android uses periodic WorkManager checks, which may be delayed by the OS; optional FCM functions are separate. The dashboard starts with the 500 newest print orders. Use **Find older orders** to search by full request ID or filter by Philippine dates, and **Load older messages** to browse the chat history.
 
 Local draft files can be cleared by Safari storage pressure or website-data removal. Sign-out clears the current draft. Demo data remains separate from live accounts.
 
@@ -77,7 +77,7 @@ Page selections support up to five separate ranges, or all pages. Both clients r
 
 ## Pickup experience and background alerts
 
-Administrators set a pickup estimate on a Pending, Accepted or Printing request. Students see the estimate separately from the queue number. The estimate is editable and never changes the saved quote. Staff must enter the student's six-character collection code before marking the request Completed. This is a handover check, not a replacement for administrator authorization.
+Administrators set a pickup estimate on a Pending, Accepted or Printing request. Students see the estimate separately from the queue number. The estimate is editable and never changes the saved quote. After publishing the current Firestore rules, staff enter the private eight-character code from the customer’s ready print or service request. Firestore verifies the code before marking the request Completed. Staff can then record the amount received at the counter.
 
 Students can use **Print this again** on a closed order with an available PDF. It downloads and validates a new draft, preserves the original, and requires a fresh review at current rates. It never automatically submits a repeat request.
 

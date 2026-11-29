@@ -35,7 +35,7 @@ After publishing the matching Firestore rules, sign in with an administrator acc
 
 In an active request, staff can set **Minutes from now** (1 minute to 7 days) or clear an existing estimate. Students see the estimated time and a note that it may change. Queue numbers identify requests; they do not imply an exact wait.
 
-At handover, ask the student to open their order and provide the six-character **collection code**. Enter the matching code before marking Completed. The code is a workflow check within the authenticated shop workspace. Never grant administrator access to ordinary students.
+For handover, follow the [verified pickup and counter payment steps](#verified-pickup-and-pay-at-the-counter).
 
 A student can select **Print this again** on a completed, cancelled or rejected order with an available PDF. It prepares a fresh draft and requires review of current prices. Replacing an unfinished draft requires confirmation; download/validation failure preserves the existing draft.
 

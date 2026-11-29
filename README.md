@@ -36,7 +36,7 @@ Open the repository root (the folder with `settings.gradle.kts`) in Android Stud
 
 In **Build → Select Build Variant** (or the Build Variants panel), choose **`demoDebug`**, start an Android emulator or connect an Android 8+ phone, and click Run. The demo works immediately, with no Firebase account, billing or configuration file.
 
-- Student: choose **Continue as student**.
+- Customer: choose **Continue as customer**.
 - Administrator: choose **Explore the shop workspace**.
 - Switch roles in Account to manage the same demo requests.
 - Demo orders and role persist on the device. App data removal/uninstallation resets them.
@@ -90,14 +90,27 @@ The original Flutter source is preserved in `legacy/flutter/` as a reference. Th
 ```
 app/                         Kotlin Android application
   src/main/java/com/printease/app/
-    Models.kt                Pricing, orders, workflow, queue sorting
-    Documents.kt             Bounded PDF import, validation and rendering
-    Repository.kt            Persistent demo and Firebase repositories
+    PrintEase.kt             App shell, navigation and screen state
+    AuthScreen.kt            Sign-in, registration and password reset
+    AccountScreen.kt         Profile, shop information and print guide
+    OrderDashboard.kt        Customer overview, shop queue and order cards
+    PrintRequestScreen.kt    File selection and print options
+    PrintOrderScreen.kt      Order details and print checklist
+    PdfPreview.kt            Scrollable PDF preview
+    ServiceScreens.kt        Service requests, quotes and messages
+    SharedUi.kt              Reusable Compose components
     PrintViewModel.kt        Session-aware state, drafts and actions
-    Screens.kt               Compose screens and PDF preview
-    Theme.kt                 Light/dark theme
+    Repository.kt            Persistent demo and Firestore repositories
+    Documents.kt             PDF import, validation and rendering
   src/test/                  Model, repository/PDF and Compose tests
-firebase/                    Firestore/Storage rules and emulator tests
+  src/androidTest/           On-device PDF and picker tests
+web-app/
+  src/                       Web app and shop dashboard source
+  worker/                    Backend API for files, alerts and cleanup
+  tests/                     Web, Worker and integration tests
+  dist/                      Web assets used to build the deployment
+firebase/                    Firestore and Storage rules, indexes and emulator tests
+functions/                   Optional Firebase Cloud Functions
 tools/set-admin.cjs          Trusted admin provisioning helper
 docs/                        Setup and verification notes
 legacy/flutter/              Preserved original Flutter app
@@ -125,9 +138,9 @@ Those device tests require a running Android device; compiling their test APK is
 
 Sample rates (not yet confirmed by the shop): A4/Letter = PHP 2 B&W or PHP 10 color per printed side; Legal adds PHP 1 per side. Administrators can change whole-peso rates in Account → Manage shop details & rates. Each order keeps its saved rate snapshot. The estimate is `selected pages × copies × saved rate`; duplex saves sheets (`ceil(selected pages/2) × copies`) without reducing printed-side charges.
 
-The administrator verifies the document and page count before acceptance. Firebase rules validate the formula, but PDF page count is client-provided; strict server-side PDF inspection would need a trusted backend. Payment and printing are manual. Direct printing and payment happen at the nearby shop; there is no direct printer integration, online payment or multi-shop marketplace. Statuses update through Firestore while the app is active. Android pickup reminders use opt-in periodic WorkManager checks, which Android may delay. The web companion supports opt-in encrypted Web Push on compatible browsers, including iPhone Home Screen apps. Optional FCM functions remain separate.
+Staff verify the document and page count before acceptance. Firestore rules validate the pricing formula using the page count entered by the client. Staff send jobs through the print dialog and record money received at the shop counter. Status updates sync through Firestore. Android pickup reminders use opt-in periodic WorkManager checks, and the web app supports encrypted Web Push on compatible browsers, including iPhone Home Screen apps. Optional FCM functions are deployed separately.
 
-Live orders currently load up to 500 records per account/shop and warn at that limit. Plan pagination/archive policy for longer deployments. Live uploads need connectivity. Interrupted uploads may leave orphaned objects that require administrator maintenance. The optional retention function removes only expired completed PDFs; it does not remove unreferenced uploads. Sensitive local PDFs are private to the app and backups are disabled. Sign-out discards the current draft; demo order files remain until app data is cleared.
+The live dashboard loads the 500 newest print orders. Use **Find older orders** to search by full request ID or browse Philippine dates. **Load older messages** opens earlier messages in a conversation. Each PDF, JPG, or PNG can be up to 15 MB. Live uploads require internet, and a retry reuses files the server already received. The signed-in shop web app checks for expired attachments and abandoned uploads as described in [shop operations](docs/SHOP_OPERATIONS.md#pdf-retention).
 
 Do not use debug builds as a production release. Configure your own release signing key and run the two-device Wi-Fi/cellular checks in `docs/VERIFICATION.md` before a real deployment. This migration does not promise that every possible bug has been eliminated.
 
@@ -145,4 +158,6 @@ The current source fixes iPhone picker focus resets, Safari autofill submission,
 
 Android and web show the Google account photo, name and email after Google sign-in, with safe initials if the photo is unavailable. Coherent light/dark colors and larger text improve readability. The shop details include the verified map pin, owner-provided address, hours and email; the Facebook URL is editable and left blank until provided. Prices remain clearly marked as sample estimates until staff confirms them.
 
-Staff can set pickup estimates, verify a student's six-character collection code at handover, and retry a web pickup alert after a delivery failure. Students can prepare a new draft from a closed order and review current rates before submission. Updated Firestore rules are required for estimates, contacts and web alert subscriptions. Native background checks do not require Firebase Blaze or deploying Functions. See [shop operations](docs/SHOP_OPERATIONS.md) and [web setup](web-app/README.md).
+Staff can set pickup estimates and retry a web pickup alert after a delivery failure. Once the current Firestore rules are published, customers open a ready print or service request to see a private eight-character pickup code. Firestore verifies the code when staff mark it collected. Staff can then record the amount received at the counter. Customers can also prepare a new draft from a closed print order and review current rates before submission.
+
+See [shop operations](docs/SHOP_OPERATIONS.md#verified-pickup-and-pay-at-the-counter) for pickup and payment steps and [web setup](web-app/README.md) for alert configuration.
