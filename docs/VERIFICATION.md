@@ -30,7 +30,7 @@ Build the demo in Android Studio with the `demoDebug` variant or run `./gradlew 
 | --- | --- |
 | Android host tests | 54 passed across Kotlin models, repositories, Compose UI and Google credential configuration |
 | Android builds and lint | `demoDebug`, `liveDebug` and the demo instrumentation APK built. Lint reported 0 errors and 45 warnings |
-| Web and Worker | 93 tests passed. The built site served its versioned assets and protected the private document endpoint |
+| Web and Worker | 93 tests passed. The built site served its versioned assets and install icons with the expected sizes, and protected the private document endpoint |
 | Firebase rules | 25 tests passed using Firebase emulators |
 | Firebase Web SDK integration | One scenario passed with private PDF upload and download, customer/staff chat, queue transitions, quote approval, wrong and correct pickup codes, payment visibility and retention |
 | Optional Firebase Functions | 3 tests passed, including SDK registration of the handlers |
