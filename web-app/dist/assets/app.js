@@ -217,33 +217,37 @@ end`},VC=function(){for(var r=[],e=0;e<arguments.length;e++)r[e]=arguments[e];re
     ${!r.session.admin&&!r.orders.length?Ve("New print request","new-request",{icon:"plus"}):""}</div>`}function HM(r){return r.shopsAvailable&&!r.session.admin?Ve("Change print shop","open-shops",{cls:"outline",icon:"store"}):""}function $I(r,e="",t="",n=""){if(r.route==="home"&&r.session.manageShops&&t)return`<div class="page-title"><div><h1>Shop overview</h1>
       <p class="muted">See the print shops listed in PrintEase.</p></div></div>
       ${Ve("Manage printing shops","open-shops",{cls:"outline",icon:"store"})}
-      ${t}`;let i=r.session.admin,s=r.route==="home",o=(r.settings||Ae()).name,a=AT(r.session.name),u=a?`Hello, ${O(a)}.`:"Hello!",c=i?"Print queue":s?u:"Your orders",l=r.session.queueReadOnly?"Track incoming requests and their status.":i?"Review and update incoming requests.":"Track your requests from submission to pickup.",d=r.syncError||r.settingsError||(r.online?r.cached?"Showing cached orders. New updates will appear when connected.":"":"You\u2019re offline. Drafts stay saved on this device. Reconnect to submit or update live orders."),f=r.mode==="demo"?"Demo workspace \xB7 Orders and PDFs are saved only in this browser.":"Pay at the shop when you collect your prints. Check your order for the shop\u2019s pickup estimate.";return`
+      ${t}`;let i=r.session.admin,s=r.route==="home",o=i&&!s,a=(r.settings||Ae()).name,u=AT(r.session.name),c=u?`Hello, ${O(u)}.`:"Hello!",l=i?"Print queue":s?c:"Your orders",d=r.session.queueReadOnly?"Track incoming requests and their status.":i?"Review and update incoming requests.":"Track your requests from submission to pickup.",f=r.syncError||r.settingsError||(r.online?r.cached?"Showing cached orders. New updates will appear when connected.":"":"You\u2019re offline. Drafts stay saved on this device. Reconnect to submit or update live orders."),p=r.mode==="demo"?"Demo workspace \xB7 Orders and PDFs are saved only in this browser.":"Pay at the shop when you collect your prints. Check your order for the shop\u2019s pickup estimate.",g=!r.session.queueReadOnly&&(!s||i)?'<a class="button outline history-link" href="#history">Find older orders</a>':"",y=o?`<div class="queue-actions">
+    ${g}
+    ${Ve("Shop details & rates","shop-settings",{cls:"outline",icon:"store",disabled:r.busy})}
+  </div>`:g;return`
+    ${o?'<div class="print-queue">':""}
     ${!i&&!s?Xy(r):""}
     <div class="page-title">
-      <div><div class="eyebrow">${!i&&s&&!r.shopId?"Printing near BSU Alangilan":O(o)}</div>
-        <h1>${c}</h1>${s?"":`<p class="muted">${l}</p>`}
+      <div><div class="eyebrow">${!i&&s&&!r.shopId?"Printing near BSU Alangilan":O(a)}</div>
+        <h1>${l}</h1>${s?"":`<p class="muted">${d}</p>`}
       </div>
       ${!i&&!s?Ve("New print request","new-request",{icon:"plus",compact:!0}):""}
     </div>
     ${n}
-    ${!r.session.queueReadOnly&&(!s||i)?'<a class="button outline history-link" href="#history">Find older orders</a>':""}
-    ${i&&!s?Ve("Shop details & rates","shop-settings",{cls:"outline",icon:"store",disabled:r.busy}):""}
-    ${e}
-    ${d?`<div class="notice">${Y("wifi")}<span>${O(d)}</span></div>`:""}
+    ${y}
+    ${f?`<div class="notice">${Y("wifi")}<span>${O(f)}</span></div>`:""}
+    ${o&&e?`<div class="queue-priorities">${e}</div>`:e}
     ${s?(i?"":XM(r))+t:HM(r)}
     ${pc(r)?GM(i):""}
     ${s?KM(r,t):""}
-    <section>
+    <section${o?' class="queue-requests" aria-label="Print requests"':""}>
       ${!i&&s?'<div class="section-head"><h2>Recent requests</h2><a class="text-action" href="#orders">View all</a></div>':""}
       <div class="list-toolbar">${Gy(r)}
         <label class="search"><span class="sr-only">Search orders</span>${Y("search")}
           <input id="order-search" type="search" value="${O(r.search)}"
-            placeholder="${i?"Search document, customer or queue":"Search your documents"}">
+            placeholder="${i?"File, customer, or queue":"Search your documents"}">
         </label>
       </div>
       <div class="orders-list" id="orders-list">${Ky(r)}</div>
     </section>
-    <p class="footnote">${Y("info")}<span>${f}</span></p>`}function GM(r){return`<section class="card service-entry">
+    <p class="footnote">${Y("info")}<span>${p}</span></p>
+    ${o?"</div>":""}`}function GM(r){return`<section class="card service-entry">
     <div><h2>${r?"Service requests":"Other shop services"}</h2>
       <p class="muted">${r?"Review requests, send quotes and reply to customers.":"Request PVC ID, bookbinding, scanning, and more."}</p>
     </div>

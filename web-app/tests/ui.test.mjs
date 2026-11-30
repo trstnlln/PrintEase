@@ -648,6 +648,9 @@ test('scoped shop staff get the same queue shortcuts and service entry as Nano',
 test('the platform queue picker switches shops and renders unassigned requests as view only',async t=>{
  const app=await setup(t);
  await app.backend.login(true);
+ const style=document.createElement('style');
+ style.textContent=await readFile(new URL('../dist/styles.css',import.meta.url),'utf8');
+ document.head.append(style);
  const shopId='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
  app.s.session.manageShops=true;
  Object.assign(app.s,{shopsAvailable:true,adminQueueAvailable:true,shopId:''});
@@ -660,6 +663,16 @@ test('the platform queue picker switches shops and renders unassigned requests a
  };
  app.go('orders');
  await new Promise(resolve=>setTimeout(resolve,0));
+ for(const width of [1440,390]){
+  window.happyDOM.setViewport({width,height:900});
+  const actions=document.querySelector('.print-queue > .queue-actions');
+  assert.deepEqual([...actions.children].map(button=>button.textContent.trim()),[
+   'Find older orders','Shop details & rates'
+  ]);
+  assert.equal(window.getComputedStyle(actions).alignItems,'stretch');
+  assert.equal(window.getComputedStyle(actions.firstElementChild).marginBottom,'0px');
+  assert.ok(document.querySelector('.print-queue > .service-entry + .queue-requests > .list-toolbar'));
+ }
  const picker=document.querySelector('#admin-queue-shop');
  assert.deepEqual([...picker.options].map(option=>option.value),['nano',shopId]);
  picker.value=shopId;

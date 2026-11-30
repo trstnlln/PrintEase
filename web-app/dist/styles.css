@@ -695,3 +695,87 @@ a.service-row { color: var(--ink); text-decoration: none; }
 .account-id { color: var(--ink); }
 .account-id > summary { cursor: pointer; padding-block: .55rem; }
 .account-id > code { display: block; overflow-wrap: anywhere; user-select: all; margin-block: .6rem; }
+
+.print-queue {
+  --queue-gap: clamp(1rem, 1.6vw, 1.5rem);
+  --queue-card-padding: clamp(1rem, 1.8vw, 1.5rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--queue-gap);
+  container-type: inline-size;
+}
+
+.print-queue > :is(.page-title, .queue-shop-picker, .notice, .footnote),
+.print-queue .history-link,
+.print-queue .queue-shop-picker .notice {
+  margin: 0;
+}
+
+.queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: .75rem;
+}
+
+.queue-actions .button {
+  min-height: 3rem;
+  text-align: center;
+}
+
+.queue-priorities {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--queue-gap);
+}
+
+.queue-priorities .service-priorities { display: contents; }
+.queue-priorities > .service-inbox { margin: 0; }
+.queue-priorities .card, .print-queue > .service-entry { padding: var(--queue-card-padding); }
+.queue-priorities .card { gap: .75rem; }
+.queue-priorities h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  font-size: 1.125rem;
+  line-height: 1.4;
+}
+
+.queue-priorities .text-action {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.queue-requests {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--queue-gap);
+}
+
+.queue-requests .list-toolbar {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: .75rem;
+  margin: 0;
+}
+
+.queue-requests .filters { flex-wrap: wrap; }
+.queue-requests .search {
+  flex: 0 1 21rem;
+  min-width: min(100%, 15rem);
+  margin: 0;
+}
+
+.queue-requests :is(.filter, .search input) { min-height: 44px; }
+.queue-requests .search .icon { top: 50%; transform: translateY(-50%); }
+
+@container (min-width: 44rem) {
+  .queue-priorities { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@container (max-width: 27rem) {
+  .queue-actions .button { width: 100%; }
+  .queue-requests .search { flex-basis: 100%; }
+  .print-queue > .service-entry > .button { width: 100%; }
+}

@@ -92,6 +92,7 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
   }
   const admin = s.session.admin;
   const overview = s.route === "home";
+  const printQueue = admin && !overview;
   const shopName = (s.settings || defaultShop()).name;
   const name = greetingName(s.session.name);
   const greeting = name ? `Hello, ${e(name)}.` : "Hello!";
@@ -104,7 +105,14 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
   const footnote = s.mode === "demo"
     ? "Demo workspace · Orders and PDFs are saved only in this browser."
     : "Pay at the shop when you collect your prints. Check your order for the shop’s pickup estimate.";
+  const olderOrders = !s.session.queueReadOnly && (!overview || admin)
+    ? '<a class="button outline history-link" href="#history">Find older orders</a>' : "";
+  const actions = printQueue ? `<div class="queue-actions">
+    ${olderOrders}
+    ${button("Shop details & rates", "shop-settings", { cls: "outline", icon: "store", disabled: s.busy })}
+  </div>` : olderOrders;
   return `
+    ${printQueue ? '<div class="print-queue">' : ""}
     ${!admin && !overview ? submissionBanner(s) : ""}
     <div class="page-title">
       <div><div class="eyebrow">${!admin && overview && !s.shopId ? "Printing near BSU Alangilan" : e(shopName)}</div>
@@ -113,24 +121,24 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
       ${!admin && !overview ? button("New print request", "new-request", { icon: "plus", compact: true }) : ""}
     </div>
     ${queuePicker}
-    ${!s.session.queueReadOnly && (!overview || admin) ? '<a class="button outline history-link" href="#history">Find older orders</a>' : ""}
-    ${admin && !overview ? button("Shop details & rates", "shop-settings", { cls: "outline", icon: "store", disabled: s.busy }) : ""}
-    ${priorities}
+    ${actions}
     ${connection ? `<div class="notice">${icon("wifi")}<span>${e(connection)}</span></div>` : ""}
+    ${printQueue && priorities ? `<div class="queue-priorities">${priorities}</div>` : priorities}
     ${overview ? (admin ? "" : homePrintPanel(s)) + shopList : changeShopButton(s)}
     ${servicesAvailable(s) ? serviceEntry(admin) : ""}
     ${overview ? dashboardOverview(s, shopList) : ""}
-    <section>
+    <section${printQueue ? ' class="queue-requests" aria-label="Print requests"' : ""}>
       ${!admin && overview ? '<div class="section-head"><h2>Recent requests</h2><a class="text-action" href="#orders">View all</a></div>' : ""}
       <div class="list-toolbar">${orderFilters(s)}
         <label class="search"><span class="sr-only">Search orders</span>${icon("search")}
           <input id="order-search" type="search" value="${e(s.search)}"
-            placeholder="${admin ? "Search document, customer or queue" : "Search your documents"}">
+            placeholder="${admin ? "File, customer, or queue" : "Search your documents"}">
         </label>
       </div>
       <div class="orders-list" id="orders-list">${ordersList(s)}</div>
     </section>
-    <p class="footnote">${icon("info")}<span>${footnote}</span></p>`;
+    <p class="footnote">${icon("info")}<span>${footnote}</span></p>
+    ${printQueue ? "</div>" : ""}`;
 }
 
 function serviceEntry(admin) {
