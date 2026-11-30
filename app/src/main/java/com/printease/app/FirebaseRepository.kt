@@ -63,15 +63,44 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                                         }
                                     }
                                     .getOrDefault(false)
+                            val manageShops = token.claims["admin"] == true || consoleAdmin
+                            val nanoStaff =
+                                !manageShops &&
+                                    try {
+                                        withTimeout(6000) {
+                                            val assignment =
+                                                db.collection("shopStaff")
+                                                    .document(user.uid)
+                                                    .get(Source.SERVER)
+                                                    .await()
+                                            if (assignment.getString("shopId") != "nano") false
+                                            else {
+                                                db.collection("capabilities")
+                                                    .document("nano-staff-v1")
+                                                    .get(Source.SERVER)
+                                                    .await()
+                                                db.collection("shops")
+                                                    .document("nano")
+                                                    .get(Source.SERVER)
+                                                    .await()
+                                                    .exists()
+                                            }
+                                        }
+                                    } catch (_: FirebaseFirestoreException) {
+                                        false
+                                    } catch (_: TimeoutCancellationException) {
+                                        false
+                                    }
                             val session =
                                 Session(
                                     user.uid,
                                     user.displayName?.takeIf { it.isNotBlank() }
                                         ?: user.email.orEmpty().substringBefore('@'),
                                     user.email.orEmpty(),
-                                    token.claims["admin"] == true || consoleAdmin,
+                                    manageShops || nanoStaff,
                                     user.photoUrl?.toString(),
                                     user.providerData.any { it.providerId == "google.com" },
+                                    manageShops,
                                 )
                             if (
                                 generation != currentGeneration || auth.currentUser?.uid != user.uid

@@ -71,8 +71,8 @@ export function shopMediaApi({ authorize, administrator, firestore, fail, json }
     if (request.method !== "PUT") fail(405, "shop/unsupported-method", "Open the shop profile to edit it.");
     const user = await authorize(request);
     if (!await administrator(user)) {
-      const assignment = id === "nano" ? null : await firestore(user, "shopStaff/" + encodeURIComponent(user.uid));
-      if (!assignment?.response.ok || assignment.data.fields?.shopId?.stringValue !== id) {
+      const assignment = await firestore(user, "shopStaff/" + encodeURIComponent(user.uid));
+      if (!assignment.response.ok || assignment.data.fields?.shopId?.stringValue !== id) {
         fail(403, "shop/access-denied", "You can update the photo and location for your own shop.");
       }
     }

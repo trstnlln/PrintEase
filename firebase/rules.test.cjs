@@ -103,6 +103,24 @@ test('submitted PDFs cannot be deleted by students', async () => {
 });
 
 const settings = (version=1) => ({name:'Nearby print shop',address:'Near BSU Alangilan campus',pickupHours:'Confirm pickup hours with the shop',acceptingOrders:true,rates:{bw:4,color:12,legalExtra:2},retentionDays:0,version});
+test('registered Nano staff can access the existing queue and cannot manage the directory', async () => {
+ const owner=admin().firestore(), customer=student().firestore();
+ const staff=env.authenticatedContext('nano-staff').firestore();
+ const marker=db=>doc(db,'shops/nano');
+ const assignment=db=>doc(db,'shopStaff/nano-staff');
+ await assertFails(setDoc(marker(staff),{name:'Nano Print Alangilan'}));
+ await assertFails(setDoc(assignment(owner),{shopId:'nano'}));
+ await assertSucceeds(setDoc(marker(owner),{name:'Nano Print Alangilan'}));
+ await assertSucceeds(setDoc(assignment(owner),{shopId:'nano'}));
+ await assertSucceeds(getDoc(marker(staff)));
+ const id='nano-staff-order';
+ await assertSucceeds(setDoc(doc(customer,'orders',id),order(id)));
+ await assertSucceeds(getDoc(doc(staff,'orders',id)));
+ await assertSucceeds(updateDoc(doc(staff,'orders',id),{status:'Rejected',note:'Choose another page size.'}));
+ await assertFails(setDoc(doc(staff,'admins/nano-staff'),{enabled:true}));
+ await assertFails(setDoc(doc(staff,'shops/aaaaaaaa-0000-4000-a000-eeeeeeeeeeee'),settings()));
+ await assertFails(setDoc(doc(staff,'shopSettings/current'),{...settings(),archived:true,acceptingOrders:false}));
+});
 test('the platform alone manages shop assignments and staff access stays inside one shop', async () => {
  const shopA='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa',shopB='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
  const owner=admin().firestore(),customer=env.authenticatedContext('scope-customer').firestore();

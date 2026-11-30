@@ -1,7 +1,7 @@
 import {createPushApi} from './push.mjs';
 import {firebaseConfig} from '../src/config.mjs';
 import {MAX_BYTES as LIMIT, MAX_FILE_MB} from '../src/model.mjs';
-import {shopDocumentKey,shopPath} from '../src/shop-scope.mjs';
+import {NANO_SHOP_ID,shopDocumentKey,shopPath} from '../src/shop-scope.mjs';
 import {SHOP_MEDIA_PATH} from '../src/shop-media.mjs';
 import {shopMediaApi} from './shop-media.mjs';
 const SITE='https://printease-campus.consideratefennel8.chatgpt.site';
@@ -38,7 +38,12 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   if(user.admin)return true;
   const {response,data}=await firestore(user,'admins/'+encodeURIComponent(user.uid));return response.ok&&value(data,'enabled')?.booleanValue===true;
  }
- const pushApi=createPushApi({authorize,administrator,firestore,json,fail,origin,now,fetchImpl});
+ async function nanoOperator(user){
+  if(await administrator(user))return true;
+  const {response,data}=await firestore(user,'shopStaff/'+encodeURIComponent(user.uid));
+  return response.ok&&value(data,'shopId')?.stringValue===NANO_SHOP_ID;
+ }
+ const pushApi=createPushApi({authorize,administrator:nanoOperator,firestore,json,fail,origin,now,fetchImpl});
  const shopMedia=shopMediaApi({authorize,administrator,firestore,json,fail});
  const validRequestId = /^[A-Za-z0-9_-]{1,128}$/;
  const validHash = /^[a-f0-9]{64}$/;
@@ -48,7 +53,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
  const week = 7 * 86400000;
 
  async function removeCompletedPdf(user, env, id, kind = 'orders', scanned = null, configuredDays = null) {
-  if (!await administrator(user)) fail(403, 'document/access-denied', 'Only the shop can remove expired PDFs.');
+  if (!await nanoOperator(user)) fail(403, 'document/access-denied', 'Only the shop can remove expired PDFs.');
   const { response, data: order } = scanned ? { response: { ok: true }, data: scanned } : await firestore(user, kind + '/' + id);
   if (!response.ok) fail(404, 'document/order-missing', 'Refresh Orders to find this request.');
   const owner = value(order, 'ownerId')?.stringValue;
@@ -124,7 +129,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
  }
 
  async function sweepExpired(user, env, request) {
-  if (!await administrator(user)) fail(403, 'document/access-denied', 'Only the shop can remove expired PDFs.');
+  if (!await nanoOperator(user)) fail(403, 'document/access-denied', 'Only the shop can remove expired PDFs.');
   const query = new URL(request.url).searchParams;
   const kind = query.get('kind');
   const cursor = query.get('after');
@@ -276,7 +281,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
    const {response,data}=await firestore(user,'serviceRequests/'+service[1]);
    if(!response.ok) fail(403,'document/access-denied','You do not have access to this design.');
    const owner=value(data,'ownerId')?.stringValue;
-   if(!owner || (owner!==user.uid && !await administrator(user))) {
+   if(!owner || (owner!==user.uid && !await nanoOperator(user))) {
     fail(403,'document/access-denied','You do not have access to this design.');
    }
    if (value(data, 'documentDeletedAt')?.integerValue) fail(410, 'document/removed', 'The shop’s retention period has ended for this design.');
@@ -293,7 +298,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
    if(response.status===404)fail(404,'document/order-missing','This request is unavailable. Refresh Orders and try again.');
    if(!response.ok)fail(403,'document/access-denied','You do not have access to this PDF.');
    const owner=value(data,'ownerId')?.stringValue,key=value(data,'storagePath')?.stringValue,hash=value(data,'fileHash')?.stringValue;
-   if(!shopId&&owner!==user.uid&&!await administrator(user))fail(403,'document/access-denied','You do not have access to this PDF.');
+   if(!shopId&&owner!==user.uid&&!await nanoOperator(user))fail(403,'document/access-denied','You do not have access to this PDF.');
    if(value(data,'documentDeletedAt')?.integerValue)fail(410,'document/removed','This PDF has been removed. Your order history is saved.');
    const orderKey = fileHash => shopId ? shopDocumentKey(shopId,owner,orderId,fileHash) : scopedKey(owner,orderId,fileHash);
    if(value(data,'documentStore')?.stringValue!=='hosted'||!validHash.test(hash||'')||

@@ -99,10 +99,19 @@ test('only the platform administrator can add shops and customers can choose a s
  await app.backend.login(true);
  app.s.session.manageShops = true;
  app.s.shopsAvailable = true;
- app.go('account');
+ app.s.nanoStaffAvailable = true;
+ app.go('home');
  const click = selector => app.onClick({target: document.querySelector(selector),preventDefault(){}});
+ assert.equal(document.querySelector('[data-action="open-shops"]').textContent,'Manage printing shops');
  await click('[data-action="open-shops"]');
  await new Promise(resolve=>setTimeout(resolve,0));
+ let assignedStaff;
+ app.backend.registerNano=async uid=>{assignedStaff=uid;};
+ await click('[data-action="assign-nano-staff"]');
+ const assignment=document.getElementById('assign-nano-staff-form');
+ assignment.elements.namedItem('staffUid').value='nano-staff-uid';
+ await app.onSubmit({target:assignment,preventDefault(){}});
+ assert.equal(assignedStaff,'nano-staff-uid');
  const form = document.getElementById('add-shop-form');
  assert.ok(form);
  for (const [name,value] of Object.entries({name:'Rehearsal Shop',address:'Pickup near campus',pickupHours:'8 AM–5 PM',staffUid:'print-staff-uid'})) {
@@ -117,6 +126,7 @@ test('only the platform administrator can add shops and customers can choose a s
  app.go('shops');
  await new Promise(resolve=>setTimeout(resolve,0));
  assert.equal(document.getElementById('add-shop-form'),null);
+ assert.equal(document.querySelector('[data-action="assign-nano-staff"]'),null);
  app.backend.selectShop = async id => { assert.equal(id, rows[0].id); app.s.shopId = id; app.s.settings = rows[0]; };
  await click('[data-action="select-shop"]');
  assert.equal(app.s.route,'home');
@@ -141,8 +151,11 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
  assert.match(section().textContent,/Nano Print Alangilan/);
  assert.match(section().textContent,/Rehearsal Print Shop/);
  assert.doesNotMatch(section().textContent,/Closed Print Shop/);
- assert.equal(section().querySelector('img').getAttribute('src'),`/api/shop-media/${id}?v=test-photo`);
- assert.equal(section().querySelector('a').href,mapUrl);
+ assert.equal(document.querySelectorAll('.customer-home .shop-card').length,2);
+ assert.ok(section().querySelector('.shop-logo'));
+ assert.equal(section().querySelector('.shop-photo').getAttribute('src'),`/api/shop-media/${id}?v=test-photo`);
+ assert.equal(section().querySelector(`a[href="${mapUrl}"]`).textContent,'View location');
+ assert.equal(section().querySelectorAll('.shop-details').length,2);
  await app.onClick({target:section().querySelector(`[data-id="${id}"]`),preventDefault(){}});
  assert.equal(app.s.shopId,id);
  assert.equal(app.s.route,'home');

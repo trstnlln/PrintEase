@@ -294,6 +294,7 @@ data class Session(
     val admin: Boolean,
     val photoUrl: String? = null,
     val googleAccount: Boolean = false,
+    val manageShops: Boolean = admin,
 )
 
 data class PdfFile(

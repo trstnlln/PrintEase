@@ -7,7 +7,7 @@ const SITE='https://test.printease.example',projectId='demo-printease';
 const token=(uid,extra={})=>btoa(JSON.stringify({alg:'RS256'}))+'.'+btoa(JSON.stringify({sub:uid,aud:projectId,iss:`https://securetoken.google.com/${projectId}`,exp:9999999999,...extra}))+'.signature';
 async function setup(){
  const bucket=new MemoryBucket(),bytes=samplePDF(2),hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
- const state={denyToken:false,disabled:false,validSince:0,order:null,service:null,settings:null,queryRows:null,roles:new Set(),referenced:false,denyQuery:false,lookups:0};
+ const state={denyToken:false,disabled:false,validSince:0,order:null,service:null,settings:null,queryRows:null,roles:new Set(),assignments:new Map(),referenced:false,denyQuery:false,lookups:0};
  const worker=createWorker({}, {projectId,apiKey:'test-key',origin:SITE,fetchImpl:async(url,init)=>{
   if(url.includes('accounts:lookup')){state.lookups++;const {idToken}=JSON.parse(init.body);if(state.denyToken)return new Response('{}',{status:400});const uid=JSON.parse(atob(idToken.split('.')[1])).sub;return Response.json({users:[{localId:uid,disabled:state.disabled,validSince:state.validSince}]});}
   if(url.endsWith('/documents:runQuery')){if(state.queryRows)return Response.json(state.queryRows);if(state.denyQuery)return new Response('{}',{status:403});return Response.json(state.referenced?[{document:{name:'bound'}}]:[{readTime:'now'}]);}
@@ -18,6 +18,7 @@ async function setup(){
    return state.service?Response.json(state.service):new Response('{}',{status:404});
   }
   if(url.includes('/documents/admins/')){const uid=url.split('/').at(-1);return state.roles.has(uid)?Response.json({fields:{enabled:{booleanValue:true}}}):new Response('{}',{status:404});}
+  if(url.includes('/documents/shopStaff/')){const shopId=state.assignments.get(url.split('/').at(-1));return shopId?Response.json({fields:{shopId:{stringValue:shopId}}}):new Response('{}',{status:404});}
   throw new Error('Unexpected backend request');
  }});
  const call=(path,{uid='student',method='GET',body,headers={},jwt=token(uid)}={})=>worker.fetch(new Request(SITE+path,{method,headers:{...(jwt?{Authorization:'Bearer '+jwt}:{}),...(body?{'Content-Type':'application/pdf'}:{}),...headers},body}),{BUCKET:bucket});

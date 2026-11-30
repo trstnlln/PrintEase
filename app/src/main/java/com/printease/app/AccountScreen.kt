@@ -36,7 +36,7 @@ fun AccountContent(
             Text(session.email, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (session.admin)
                 Text(
-                    if (demo) "Shop Staff" else "PrintEase Admin",
+                    if (demo || !session.manageShops) "Shop Staff" else "PrintEase Admin",
                     fontWeight = FontWeight.SemiBold,
                 )
         }

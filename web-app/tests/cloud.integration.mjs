@@ -273,4 +273,31 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await backend.selectShop(shopA);
  await until(()=>state.shopId===shopA&&state.settings.archived===true);
  await assert.rejects(backend.submit({...scopedDraft,id:'new-after-deletion'},()=>{}),/paused new requests/);
+
+ // Register Nano without creating a second queue or moving any existing orders.
+ const nanoEmail='web-nano-staff@example.com';
+ const nanoUid=await registerStaff(nanoEmail,'Nano Staff');
+ await backend.signOut();await backend.email('web-admin'+suffix,'test-password-123');
+ await until(()=>state.session?.manageShops&&state.nanoStaffAvailable);
+ const catalog=await backend.shops();
+ assert.equal(catalog.filter(shop=>shop.name==='Nano Print Alangilan').length,1);
+ assert.equal((await getDocFromServer(doc(backend.db,'shops','nano'))).data().name,'Nano Print Alangilan');
+ await assert.rejects(backend.registerNano(uidB),/assigned to another shop/);
+ await backend.registerNano(nanoUid);
+ await backend.registerNano(nanoUid);
+ await backend.signOut();await backend.email(nanoEmail,'test-password-123');
+ await until(()=>state.session?.admin&&state.orders.some(order=>order.id===draft.id));
+ assert.equal(state.session.manageShops,false);
+ assert.equal(state.shopId,'');
+ assert.deepEqual(await backend.bytes(state.orders.find(order=>order.id===draft.id)),bytes);
+ assert.equal((await backend.shops()).length,1);
+ await backend.saveShopMedia('',mapOnly);
+ await sendNanoMessage();
+ await assert.rejects(getDocFromServer(scopedTarget(shopB)),{code:'permission-denied'});
+ await assert.rejects(backend.archiveShop(''),/PrintEase admin/);
+ async function sendNanoMessage(){
+   Object.assign(chat,{shopId:'',id:draft.id});
+   await sendMessage('Your prints are ready at Nano.');
+   assert.ok((await getDocsFromServer(thread)).docs.some(message=>message.data().text==='Your prints are ready at Nano.'));
+ }
 });

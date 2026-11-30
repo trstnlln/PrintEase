@@ -1,6 +1,6 @@
 import { defaultShop, errorMessage, escapeHtml as e, validateShop } from "./model.mjs";
 import { googleMapsUrl, SHOP_PHOTO_MB, shopMediaForm, shopPhotoUrl } from "./shop-media.mjs";
-import { icon } from "./view.mjs";
+import { icon, shopCard } from "./view.mjs";
 
 const fields = [
   ["name", "Shop name", 100],
@@ -135,6 +135,12 @@ function directoryStatus(directory, disabled) {
   return loading + error;
 }
 
+function selectShopAction(state, shop, disabled) {
+  if (state.session.admin) return "";
+  if (shop.id === (state.shopId || "")) return '<span class="badge">Selected shop</span>';
+  return `<button class="button outline" data-action="select-shop" data-id="${e(shop.id)}" aria-label="Open ${e(shop.name)}" ${disabled}>${shop.archived ? "View past orders" : "Open shop"}</button>`;
+}
+
 function shopTile(state, shop, disabled) {
   const canEdit = state.session.admin && (state.session.manageShops || shop.id === state.shopId);
   const photo = shopPhotoUrl(shop.id, shop.media);
@@ -150,10 +156,10 @@ function shopTile(state, shop, disabled) {
     <div class="shop-list-actions">
       ${mapUrl ? `<a class="button outline" href="${e(mapUrl)}" target="_blank" rel="noopener noreferrer">${icon("location")} View map</a>` : ""}
       ${canEdit && !shop.archived ? `<button class="button outline" data-action="edit-shop" data-id="${e(shop.id)}" ${disabled}>Edit details</button>` : ""}
+      ${state.session.manageShops && state.nanoStaffAvailable && shop.id === "" && !shop.archived
+        ? `<button class="button outline" data-action="assign-nano-staff" ${disabled}>Assign staff</button>` : ""}
       ${state.session.manageShops && state.shopArchiveAvailable && !shop.archived ? `<button class="button outline" data-action="delete-shop" data-id="${e(shop.id)}" ${disabled}>Delete shop</button>` : ""}
-      ${state.session.admin ? "" : shop.id === (state.shopId || "")
-        ? '<span class="badge">Selected shop</span>'
-        : `<button class="button outline" data-action="select-shop" data-id="${e(shop.id)}" aria-label="Open ${e(shop.name)}" ${disabled}>${shop.archived ? "View past orders" : "Open shop"}</button>`}
+      ${selectShopAction(state, shop, disabled)}
     </div>
   </article>`;
 }
@@ -161,10 +167,12 @@ function shopTile(state, shop, disabled) {
 export function homeShopList(state, directory) {
   const disabled = state.busy || !state.online ? "disabled" : "";
   const shops = listedShops(state, directory).filter(shop => !shop.archived);
+  const cards = shops.map(shop => shopCard({ settings: shop, shopId: shop.id, shopMedia: shop.media },
+    false, true, selectShopAction(state, shop, disabled)));
   return `<section class="stack home-shops" aria-labelledby="home-shops-title">
     <h2 id="home-shops-title">Print shops</h2>
     ${directoryStatus(directory, disabled)}
-    ${shops.length ? `<div class="grid shop-list">${shops.map(shop => shopTile(state, shop, disabled)).join("")}</div>` : '<p class="muted">No shops are available right now.</p>'}
+    ${cards.length ? `<div class="grid shop-list">${cards.join("")}</div>` : '<p class="muted">No shops are available right now.</p>'}
   </section>`;
 }
 
