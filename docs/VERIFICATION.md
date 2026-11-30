@@ -33,7 +33,7 @@ Build the demo in Android Studio with the `demoDebug` variant or run `./gradlew 
 5. Send a message and quote from the shop PC. Check the unread badges in Orders on Android. Approve the quote, set a pickup estimate on the PC, and verify the displayed time. Mark the request ready and confirm the customer sees the updated status.
 6. Transfer a test staff account from one shop to another and verify it can access the new queue only. Remove the assignment and verify it has customer access. Keep your presentation staff account assigned for the demo.
 
-The live website supports orders, file preview and printing, separate queues, in-order chat, pickup verification and recording counter payments for added shops. The native APK uses the original Nano workspace. Other services, background pickup alerts and automated PDF retention are available only in that original workspace.
+The live website supports orders, file preview and printing, separate queues, in-order chat, pickup verification, and counter payments for added shops. The latest Firestore rules also enable service requests with design attachments, messages, quotes, pickup verification, and counter payments. The native APK uses the original Nano workspace. Background pickup alerts and automated PDF retention are available in the Nano workspace.
 
 ## Automated checks on November 29, 2026
 

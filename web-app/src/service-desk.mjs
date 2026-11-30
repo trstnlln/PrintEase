@@ -18,6 +18,9 @@ const quoteStates = [...cancelStates, "Approved"];
 const manilaDate = new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Manila" });
 const isIdService = service => service === "pvc-id" || service === "rush-id";
 
+export const servicesAvailable = state =>
+  !state.session?.queueReadOnly && (!state.shopId || !!state.scopedServicesAvailable);
+
 export function serviceFields(input) {
   const { service, quantity, details, size, sides } = input;
   if (!names.has(service)) throw new Error("Choose a shop service.");
@@ -63,14 +66,15 @@ export class ServiceDesk {
   syncAccount(state, backend) {
     const session = state.session;
     const key = session
-      ? [state.mode, state.shopId, session.uid, session.admin, state.online, !!state.shopAlertsAvailable].join("/")
+      ? [state.mode, state.shopId, session.uid, session.admin, session.queueReadOnly, state.online,
+          !!state.shopAlertsAvailable, !!state.scopedServicesAvailable].join("/")
       : "";
     if (this.accountKey === key) return;
     this.stopAccount?.();
     this.accountKey = key;
     this.scopedAlerts = !!state.shopId && !!state.shopAlertsAvailable;
-    this.enhanced = state.mode === "demo";
-    if (session && state.mode !== "demo" && !state.online) {
+    this.enhanced = state.mode === "demo" || !!state.shopId && !!state.scopedServicesAvailable;
+    if (session && !state.shopId && state.mode !== "demo" && !state.online) {
       try { this.enhanced = localStorage.getItem("service-desk-v2") === "on"; } catch { /* Storage may be unavailable. */ }
     }
     this.activity = [];
@@ -95,12 +99,13 @@ export class ServiceDesk {
       return;
     }
     const watch = apply(() => {
-      this.enhanced = !state.shopId;
-      if (this.enhanced) {
+      if (!state.shopId) {
+        this.enhanced = true;
         try { localStorage.setItem("service-desk-v2", "on"); } catch { /* UI stays active without persistence. */ }
       }
       if (session.admin && this.enhanced) {
-        const priorities = query(collection(backend.db, "serviceRequests"), where("status", "in", ["Submitted","Declined","Ready for pickup"]), limit(100));
+        const requests = collection(backend.db, ...shopPath(state.shopId, "serviceRequests"));
+        const priorities = query(requests, where("status", "in", ["Submitted","Declined","Ready for pickup"]), limit(100));
         stops.push(onSnapshot(priorities, apply(snap => { this.priorityRows = snap.docs.map(record).sort(newest); }), () => {}));
       }
       stops.push(watchActivity(backend.db, state.shopId, session, apply(rows => {
@@ -146,7 +151,7 @@ export class ServiceDesk {
   }
 
   async runRetention(settings) {
-    if (!this.enhanced || this.local || !this.session?.admin || this.cleaning) return;
+    if (!this.enhanced || this.local || this.shopId || !this.session?.admin || this.cleaning) return;
     const user = this.backend.auth.currentUser;
     const documents = this.backend.documents;
     if (!user || user.uid !== this.session.uid) return;
@@ -177,7 +182,10 @@ export class ServiceDesk {
     finally { this.cleaning = false; }
   }
 
-  draftKey() { return "service-draft/" + this.local + "/" + this.session.uid; }
+  draftKey() {
+    const account = "service-draft/" + this.local + "/" + this.session.uid;
+    return this.shopId ? account + "/" + this.shopId : account;
+  }
 
   async restoreDraft() {
     const draft = await demo.get("settings", this.draftKey()).catch(() => null);
@@ -211,7 +219,8 @@ export class ServiceDesk {
     const kind = route === "order-messages" ? "orders" : "serviceRequests";
     const id = ["service-detail", "order-messages"].includes(route) ? state.selected : "";
     const session = state.session;
-    const active = session && ["services", "service-new", "service-detail", "order-messages"].includes(route);
+    const active = session && !session.queueReadOnly && (route === "order-messages" ||
+      servicesAvailable(state) && ["services", "service-new", "service-detail"].includes(route));
     const key = session ? JSON.stringify([state.mode, state.shopId, session.uid, session.admin, active ? route : "", id]) : "";
     if (this.key === key) return;
     this.stop();
@@ -257,7 +266,7 @@ export class ServiceDesk {
     if (route === "service-new") {
       const draft = this.restoreDraft();
       const ready = this.local || !state.online ? Promise.resolve()
-        : getDocFromServer(doc(backend.db, "capabilities", "service-requests-v1"));
+        : getDocFromServer(doc(backend.db, "capabilities", state.shopId ? "scoped-services-v1" : "service-requests-v1"));
       Promise.all([draft, ready]).then(handle(([saved]) => {
         if (saved?.newId) Object.assign(this, saved);
         this.loading = false;
@@ -285,14 +294,14 @@ export class ServiceDesk {
     const db = backend.db;
     const unsub = [];
     if (!id && route === "services") {
-      const requests = collection(db, "serviceRequests");
+      const requests = collection(db, ...shopPath(state.shopId, "serviceRequests"));
       unsub.push(onSnapshot(session.admin ? requests : query(requests, where("ownerId", "==", session.uid)), handle(snapshot => {
         this.rows = snapshot.docs.map(record).sort(newest);
         this.loading = false;
       }), error));
     } else if (id) {
       if (kind === "serviceRequests") {
-        unsub.push(onSnapshot(doc(db, kind, id), handle(snapshot => {
+        unsub.push(onSnapshot(doc(db, ...shopPath(state.shopId, kind, id)), handle(snapshot => {
           this.request = snapshot.exists() ? record(snapshot) : null;
           this.loading = false;
         }), error));
@@ -356,7 +365,8 @@ export class ServiceDesk {
     const draftKey = this.draftKey();
     const local = this.local;
     const backend = this.backend;
-    const ref = local ? null : doc(backend.db, "serviceRequests", id);
+    const { shopId } = this;
+    const ref = local ? null : doc(backend.db, ...shopPath(shopId, "serviceRequests", id));
     const front = this.file;
     const back = this.backFile;
     const enhanced = this.enhanced;
@@ -387,7 +397,7 @@ export class ServiceDesk {
           const percent = Math.round(ratio * 100);
           if (percent !== reported) stage("Uploading", file.name, percent);
           reported = percent;
-        }, id);
+        }, id, shopId);
         stage("Uploaded", file.name, 100);
       }
       return { fileName, fileHash: prepared.pdf.sha256 };
@@ -419,8 +429,8 @@ export class ServiceDesk {
     }
   }
 
-  activityUpdate(tx, kind, id, ownerId, field, messageId) {
-    writeActivity(tx, this.backend.db, this.shopId, kind, id, ownerId, field, messageId);
+  activityUpdate(tx, kind, id, ownerId, field, metadata) {
+    writeActivity(tx, this.backend.db, this.shopId, kind, id, ownerId, field, metadata);
   }
 
   async localActivity(kind, id, ownerId, field) {
@@ -445,12 +455,14 @@ export class ServiceDesk {
       await this.reloadDemo();
       if (isAlert(this.request.status)) await this.localActivity("serviceRequests", this.id, this.request.ownerId, "shopAt");
     } else {
-      const ref = doc(this.backend.db, "serviceRequests", this.id);
+      const ref = doc(this.backend.db, ...shopPath(this.shopId, "serviceRequests", this.id));
       await runTransaction(this.backend.db, async tx => {
         const current = (await tx.get(ref)).data();
         const change = calc(current);
         tx.update(ref, { ...change, updatedAt: serverTimestamp() });
-        if (isAlert(change.status)) this.activityUpdate(tx, "serviceRequests", this.id, current.ownerId, "shopAt");
+        if (isAlert(change.status)) {
+          this.activityUpdate(tx, "serviceRequests", this.id, current.ownerId, "shopAt", { serviceVersion: change.version });
+        }
       });
     }
     this.quoteDraft = null;
@@ -474,14 +486,14 @@ export class ServiceDesk {
           ? (await tx.get(doc(this.backend.db, ...shopPath(this.shopId, this.kind, this.id)))).data()
           : null;
         tx.set(ref, { ...sender, createdAt: serverTimestamp() });
-        if (request) this.activityUpdate(tx, this.kind, this.id, request.ownerId, field, ref.id);
+        if (request) this.activityUpdate(tx, this.kind, this.id, request.ownerId, field, { messageId: ref.id });
       });
     }
     this.text = "";
   }
 
   async designBytes(side = "front") {
-    if (!this.local) return this.backend.documents.serviceBytes(this.backend.auth.currentUser, this.id, side);
+    if (!this.local) return this.backend.documents.serviceBytes(this.backend.auth.currentUser, this.id, side, this.shopId);
     const file = (await demo.get("files", designKey(this.id, side)))?.file;
     if (!file) throw new Error("The design file is unavailable.");
     return new Uint8Array(await file.arrayBuffer());
@@ -503,7 +515,7 @@ const designKey = (id, side) => side === "back" ? id + "/back" : id;
 const manilaInput = value => value ? new Date(value + 8 * 3600000).toISOString().slice(0, 16) : "";
 
 export function inboxView(s, desk) {
-  if (!desk.enhanced) return "";
+  if (s.session.queueReadOnly || !(desk.enhanced || desk.scopedAlerts)) return "";
   const rows = desk.unread;
   if (!rows.length && !s.session.admin) return "";
   return `<section class="card stack service-inbox"><h2>${s.session.admin ? "Needs reply" : "Unread updates"} <span class="badge">${rows.length}</span></h2>
@@ -515,7 +527,7 @@ export function inboxView(s, desk) {
 }
 
 export function adminPriorities(s, desk) {
-  if (!s.session.admin || !desk.enhanced) return "";
+  if (!s.session.admin || s.session.queueReadOnly || !(desk.enhanced || desk.scopedAlerts)) return "";
   const sections = [
     ["Needs quote", [...desk.priorityRows.filter(r => ["Submitted","Declined"].includes(r.status))
       .map(r => ["#service-detail/" + url(r.id), names.get(r.service), r.customerName]),
@@ -528,7 +540,7 @@ export function adminPriorities(s, desk) {
   return `<div class="service-workspace service-priorities">${sections.map(([title, rows]) => `<section class="card stack">
     <h2>${title} <span class="badge">${rows.length}</span></h2>
     ${rows.length ? rows.slice(0, 6).map(([href,name,customer]) => `<a class="text-action" href="${href}">${e(name)} · ${e(customer)}</a>`).join("") : '<p class="muted">No requests.</p>'}
-    ${rows.length > 6 ? '<a class="text-action" href="#services">Open service requests</a>' : ""}
+    ${rows.length > 6 && desk.enhanced ? '<a class="text-action" href="#services">Open service requests</a>' : ""}
   </section>`).join("")}</div>`;
 }
 
@@ -574,8 +586,10 @@ function thread(s, desk, title) {
 
 export function serviceView(s, desk, pickup = "") {
   const title = s.route === "service-new" ? "Request a service" : s.route === "order-messages" ? "Order messages" : "Service requests";
-  const back = s.route === "order-messages" ? "#detail/" + url(s.selected) : s.route === "services" ? "#home" : "#services";
-  const head = `<div class="page-title"><div><a class="text-action" href="${back}">Back</a><h1>${title}</h1></div>
+  const back = s.route === "order-messages" ? "#detail/" + url(s.selected)
+    : s.route === "services" ? s.session.admin ? "#orders" : "#home" : "#services";
+  const head = `<div class="page-title"><div><a class="text-action" href="${back}">Back</a>
+    <div class="eyebrow">${e(s.settings.name)}</div><h1>${title}</h1></div>
     ${s.route === "services" && !s.session.admin ? '<a class="button" href="#service-new">Request a service</a>' : ""}</div>`;
   if (desk.error) return head + `<p class="notice" role="alert">${e(desk.error)}</p>`;
   if (desk.loading) return head + '<p class="notice" role="status">Loading…</p>';
@@ -600,7 +614,7 @@ export function serviceView(s, desk, pickup = "") {
     const f = desk.form;
     if (s.settings?.acceptingOrders === false) return head + '<p class="notice">Online requests are paused. Try again later.</p>';
     return head + `<form id="service-request-form" class="card stack service-form">
-      <p class="muted">Nano Print Alangilan will confirm availability, total price, and pickup before you approve.</p>
+      <p class="muted">${e(s.settings.name)} will confirm availability, total price, and pickup before you approve.</p>
       ${field("service-choice", "Service", `<select id="service-choice">${catalog.map(([id, label]) => `<option value="${id}"${id === f.service ? " selected" : ""}>${e(label)}</option>`).join("")}</select>`)}
       ${field("service-quantity", "Quantity", `<input id="service-quantity" type="number" min="1" max="1000" required value="${e(f.quantity)}">`)}
       ${f.service === "tarpaulin" ? field("service-size", "Dimensions and unit", `<input id="service-size" maxlength="120" required placeholder="e.g. 3 × 4 ft" value="${e(f.size)}">`) : ""}

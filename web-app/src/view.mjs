@@ -1,4 +1,5 @@
 import { badge, brand, button, icon, themeToggle } from "./ui.mjs";
+import { servicesAvailable } from "./service-desk.mjs";
 import { shopCard } from "./shop-card.mjs";
 import { handoutOptions, printedSides, slideLayouts, slidesPerSide } from "./handout.mjs";
 import { printFileTypes } from "./print-file.mjs";
@@ -117,7 +118,7 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
     ${priorities}
     ${connection ? `<div class="notice">${icon("wifi")}<span>${e(connection)}</span></div>` : ""}
     ${overview ? (admin ? "" : homePrintPanel(s)) + shopList : changeShopButton(s)}
-    ${s.shopId ? "" : serviceEntry(admin)}
+    ${servicesAvailable(s) ? serviceEntry(admin) : ""}
     ${overview ? dashboardOverview(s, shopList) : ""}
     <section>
       ${!admin && overview ? '<div class="section-head"><h2>Recent requests</h2><a class="text-action" href="#orders">View all</a></div>' : ""}

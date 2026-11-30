@@ -33,6 +33,7 @@ class FirebaseBackend {
     this.staffDelegationAvailable = false;
     this.adminQueueAvailable = false;
     this.shopAlertsAvailable = false;
+    this.scopedServicesAvailable = false;
     this.settingsError = null;
     this.queueStatus = null;
     this.reviewAvailable = false;
@@ -69,6 +70,7 @@ class FirebaseBackend {
       this.staffDelegationAvailable = false;
       this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
+      this.scopedServicesAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -92,6 +94,7 @@ class FirebaseBackend {
       this.staffDelegationAvailable = false;
       this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
+      this.scopedServicesAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -115,7 +118,7 @@ class FirebaseBackend {
         .then(() => true, () => false);
       const [
         shopsAvailable, staffId, canArchive, nanoStaffAvailable,
-        staffManagementAvailable, shopAlertsAvailable, adminQueueAvailable, staffDelegationAvailable
+        staffManagementAvailable, shopAlertsAvailable, adminQueueAvailable, staffDelegationAvailable, scopedServicesAvailable
       ] = await Promise.all([
         capability("multi-shop-v1"),
         timeout(getDocFromServer(assignmentRef), 6000).then(snap => snap.data()?.shopId, () => ""),
@@ -124,7 +127,8 @@ class FirebaseBackend {
         capability("staff-management-v1"),
         capability("shop-alerts-v1"),
         manageShops && capability("admin-queue-v1"),
-        capability("staff-delegation-v1")
+        capability("staff-delegation-v1"),
+        capability("scoped-services-v1")
       ]);
       if (generation !== this.generation) return;
       const assignedNano = shopsAvailable && nanoStaffAvailable && staffId === NANO_SHOP_ID
@@ -159,6 +163,7 @@ class FirebaseBackend {
       this.staffDelegationAvailable = staffDelegationAvailable;
       this.adminQueueAvailable = adminQueueAvailable;
       this.shopAlertsAvailable = shopAlertsAvailable;
+      this.scopedServicesAvailable = scopedServicesAvailable;
       this.session = {
         uid: user.uid,
         name: user.displayName || user.email?.split("@")[0] || "Customer",
@@ -282,6 +287,7 @@ class FirebaseBackend {
       staffDelegationAvailable: this.staffDelegationAvailable,
       adminQueueAvailable: this.adminQueueAvailable,
       shopAlertsAvailable: this.shopAlertsAvailable,
+      scopedServicesAvailable: this.scopedServicesAvailable,
       orders: this.orders,
       ready: true,
       cached: this.cache,

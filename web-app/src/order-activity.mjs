@@ -21,10 +21,10 @@ export function saveRead(db, uid, key) {
   return setDoc(doc(db, "users", uid, "threadReads", key), { seenAt: serverTimestamp() });
 }
 
-export function writeActivity(tx, db, shopId, kind, id, ownerId, field, messageId) {
+export function writeActivity(tx, db, shopId, kind, id, ownerId, field, metadata = {}) {
   const ref = doc(db, ...shopPath(shopId, "threadActivity", threadKey(kind, id)));
   tx.set(ref, {
     kind, id, ownerId, [field]: serverTimestamp(),
-    ...(shopId ? { messageId } : {})
+    ...(shopId ? metadata : {})
   }, { merge: true });
 }

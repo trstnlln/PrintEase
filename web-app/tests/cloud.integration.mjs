@@ -255,9 +255,32 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await until(()=>state.orders.some(order=>order.id===scopedReviewId));
  const scopedReview=()=>state.orders.find(order=>order.id===scopedReviewId);
  assert.deepEqual(await backend.bytes(scopedReview(),1),cover);
+ const services=new ServiceDesk(()=>{});
+ const serviceId='service-'+crypto.randomUUID();
+ const serviceDoc=doc(backend.db,'shops',shopB,'serviceRequests',serviceId);
+ const serviceThread=collection(backend.db,'shops',shopB,'serviceRequests',serviceId,'messages');
+ const serviceActivity=doc(backend.db,'shops',shopB,'threadActivity','serviceRequests--'+serviceId);
+ const front={name:'Front.pdf'},back={name:'Back.pdf'};
+ Object.assign(services,{
+  backend,shopId:shopB,enhanced:true,scopedAlerts:true,local:false,newId:serviceId,session:state.session,
+  kind:'serviceRequests',id:serviceId,
+  form:{service:'pvc-id',quantity:'2',details:'Matte finish',size:'',sides:'Double-sided'},
+  file:front,backFile:back,prepareDesign:async file=>file===front?draft:reviewed.attachments[0]
+ });
+ assert.equal(await services.submit(),serviceId);
+ assert.deepEqual(await services.designBytes('front'),bytes);
+ assert.deepEqual(await services.designBytes('back'),cover);
+ assert.equal(await services.submit(),serviceId);
+ services.text='Can I collect after class?';
+ await services.send();
  pickup.shopId=shopB;
  const scopedCode=await pickup.loadCode('orders',sharedId,student,false,true);
  await enterStaff(staffB,shopB);
+ services.session=state.session;
+ await services.update('quote',0,{quote:85,pickup:'Tomorrow at 2 PM'});
+ assert.equal((await getDocFromServer(serviceActivity)).data().serviceVersion,1);
+ assert.equal((await getDocsFromServer(serviceThread)).size,1);
+ assert.deepEqual(await services.designBytes('back'),cover);
  await until(()=>scopedReview());
  await backend.reviewOrder(scopedReviewId,'quote',0,{quote:36,note:'Includes lamination'});
  assert.deepEqual(await backend.bytes(scopedReview(),1),cover);
@@ -265,7 +288,31 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await pickup.verify('orders',scopedOrder(),scopedCode);
  assert.equal((await getDocFromServer(scopedTarget(shopB))).data().status,'Completed');
  await until(()=>scopedOrder()?.status==='Completed');
+ await backend.signOut();await backend.email('web-student'+suffix,'test-password-123');
+ await until(()=>state.session?.uid===student&&state.scopedServicesAvailable);
+ services.session=state.session;
+ assert.equal((await getDocFromServer(serviceDoc)).data().quote,85);
+ await services.update('Approved',1);
+ await enterStaff(staffB,shopB);
+ services.session=state.session;
+ await services.update('progress',2);
+ await services.update('progress',3);
+ assert.equal((await getDocFromServer(serviceActivity)).data().serviceVersion,4);
+ await backend.signOut();await backend.email('web-student'+suffix,'test-password-123');
+ await until(()=>state.session?.uid===student);
+ const serviceCode=await pickup.loadCode('serviceRequests',serviceId,student,false,true);
+ await enterStaff(staffB,shopB);
+ pickup.session=state.session;
+ const readyService=(await getDocFromServer(serviceDoc)).data();
+ await pickup.verify('serviceRequests',{id:serviceId,...readyService},serviceCode);
+ assert.equal((await getDocFromServer(serviceDoc)).data().status,'Completed');
+ Object.assign(pickup,{kind:'serviceRequests',request:{id:serviceId,status:'Completed'}});
+ await pickup.recordPayment(85);
+ assert.equal((await getDocFromServer(doc(serviceDoc,'pickup','payment'))).data().amount,85);
  await enterStaff(staffA,shopA);
+ await assert.rejects(getDocFromServer(serviceDoc),{code:'permission-denied'});
+ await assert.rejects(getDocsFromServer(serviceThread),{code:'permission-denied'});
+ await assert.rejects(services.designBytes('back'),{code:'document/access-denied'});
  assert.equal(scopedOrder().status,'Accepted');
  const ownShop=(await backend.shops())[0];
  assert.equal(ownShop.id,shopA);
@@ -299,6 +346,7 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  assert.equal(state.session.queueReadOnly,true);
  await assert.rejects(backend.bytes(scopedOrder()),{code:'document/access-denied'});
  await assert.rejects(getDocsFromServer(scopedMessages(shopB)),{code:'permission-denied'});
+ await assert.rejects(services.designBytes(),{code:'document/access-denied'});
  await backend.selectAdminQueue('');
  await until(()=>!state.shopId&&!state.session.queueReadOnly);
  await backend.changeStaffShop(uidA2,shopA,shopB);

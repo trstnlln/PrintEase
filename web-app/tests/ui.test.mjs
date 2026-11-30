@@ -628,6 +628,23 @@ test('PrintEase admin can transfer and remove staff from the shop directory', as
  await click('[data-action="confirm"]');
  assert.deepEqual(changes,[['staff-123','',id],['staff-123','']]);
 });
+test('scoped shop staff get the same queue shortcuts and service entry as Nano',async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ app.pickup.sync=()=>{};
+ const shopId='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ Object.assign(app.s,{
+  mode:'live', shopId, scopedServicesAvailable:true, shopAlertsAvailable:true,
+  settings:{...app.s.settings,name:'Gigaprint Alangilan Batangas'}
+ });
+ app.go('orders');
+ const queue=document.querySelector('#main');
+ assert.match(queue.textContent,/Gigaprint Alangilan Batangas/);
+ assert.match(queue.querySelector('.service-inbox').textContent,/Needs reply/);
+ assert.deepEqual([...queue.querySelectorAll('.service-priorities h2')].map(title=>title.firstChild.textContent.trim()),
+  ['Needs quote','Ready for pickup']);
+ assert.equal(queue.querySelector('.service-entry a').getAttribute('href'),'#services');
+});
 test('the platform queue picker switches shops and renders unassigned requests as view only',async t=>{
  const app=await setup(t);
  await app.backend.login(true);

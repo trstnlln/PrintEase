@@ -57,8 +57,9 @@ export class HostedDocuments {
   const response=await this.response(await timeout(this.request(url,{method:'POST',headers:await this.headers(user),cache:'no-store'}),90000));
   return response.json();
  }
- async serviceBytes(user,id,side='front'){
-  const response = await this.response(await timeout(this.request(this.baseUrl+'/api/service-documents/'+encodeURIComponent(id)+(side==='back'?'?side=back':''),{
+ async serviceBytes(user,id,side='front',shopId=''){
+  const prefix=shopId ? '/api/shops/'+encodeURIComponent(shopId) : '/api';
+  const response = await this.response(await timeout(this.request(this.baseUrl+prefix+'/service-documents/'+encodeURIComponent(id)+(side==='back'?'?side=back':''),{
    headers:await this.headers(user),cache:'no-store'
   }),60000));
   const bytes = new Uint8Array(await response.arrayBuffer());

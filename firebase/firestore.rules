@@ -152,7 +152,7 @@ service cloud.firestore {
       allow get: if signedIn() && capability in [
         'print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2',
         'pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1','staff-management-v1','shop-alerts-v1',
-        'admin-queue-v1','staff-delegation-v1'
+        'admin-queue-v1','staff-delegation-v1','scoped-services-v1'
       ];
     }
     function validOrder(d,orderId) {
@@ -440,56 +440,56 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['seenAt'])
         && request.resource.data.seenAt == request.time;
     }
+    function designFile(d) {
+      return d is map && d.keys().hasOnly(['fileName','fileHash'])
+        && d.fileName is string && d.fileName.size() >= 1 && d.fileName.size() <= 255
+        && d.fileHash is string && d.fileHash.matches('^[a-f0-9]{64}$');
+    }
+    function validQuoteDetails(d) {
+      let breakdown = d.get('quoteDetails', null);
+      return breakdown == null || (breakdown is map
+        && breakdown.keys().hasOnly(['serviceFee','extrasFee','pickupAt'])
+        && breakdown.serviceFee is int && breakdown.serviceFee > 0
+        && breakdown.extrasFee is int && breakdown.extrasFee >= 0
+        && breakdown.serviceFee + breakdown.extrasFee == d.quote
+        && breakdown.pickupAt is int && breakdown.pickupAt > request.time.toMillis()
+        && breakdown.pickupAt <= request.time.toMillis() + 15552000000);
+    }
+    function validService(d) {
+      return d.keys().hasOnly(['ownerId','customerName','service','quantity','details','size',
+        'sides','design','designBack','status','quote','pickup','createdAt','updatedAt','version'])
+        && d.ownerId == request.auth.uid
+        && d.customerName is string && d.customerName.size() >= 1 && d.customerName.size() <= 200
+        && d['service'] in ['pvc-id','print-edit','photocopy','bookbind','scan','tarpapel',
+          'school-supplies','laminate','rush-id','vellum-magazine','tarpaulin','brochure-booklet']
+        && d.quantity is int && d.quantity >= 1 && d.quantity <= 1000
+        && d.details is string && d.details.size() <= 1000
+        && d.size is string && d.size.size() <= 120
+        && (d['service'] != 'tarpaulin' || d.size.size() > 0)
+        && (d['service'] in ['pvc-id','rush-id'] && d.sides in ['Single-sided','Double-sided']
+          || !(d['service'] in ['pvc-id','rush-id']) && d.sides == '')
+        && (d.design == null || designFile(d.design))
+        && (d.get('designBack', null) == null
+          || (d.sides == 'Double-sided' && designFile(d.designBack)))
+        && d.createdAt == request.time && d.updatedAt == request.time
+        && d.version == 0 && d.status == 'Submitted' && d.quote == null && d.pickup == '';
+    }
+    function quoteChange(before, after) {
+      return before.status in ['Submitted','Quoted','Declined','Approved'] && after.status == 'Quoted'
+        && after.quote is int && after.quote >= 1 && after.quote <= 200000000
+        && after.pickup is string && after.pickup.size() <= 250
+        && after.pickup.matches('(?s).*[^[:space:]].*') && validQuoteDetails(after);
+    }
+    function sameQuote(before, after) {
+      return before.quote == after.quote && before.pickup == after.pickup
+        && before.get('quoteDetails',null) == after.get('quoteDetails',null);
+    }
+    function progressChange(before, after) {
+      return ([before.status, after.status] in [
+        ['Approved','In progress'], ['In progress','Ready for pickup'], ['Ready for pickup','Completed']])
+        && sameQuote(before, after);
+    }
     match /serviceRequests/{id} {
-      function designFile(d) {
-        return d is map && d.keys().hasOnly(['fileName','fileHash'])
-          && d.fileName is string && d.fileName.size() >= 1 && d.fileName.size() <= 255
-          && d.fileHash is string && d.fileHash.matches('^[a-f0-9]{64}$');
-      }
-      function validQuoteDetails(d) {
-        let breakdown = d.get('quoteDetails', null);
-        return breakdown == null || (breakdown is map
-          && breakdown.keys().hasOnly(['serviceFee','extrasFee','pickupAt'])
-          && breakdown.serviceFee is int && breakdown.serviceFee > 0
-          && breakdown.extrasFee is int && breakdown.extrasFee >= 0
-          && breakdown.serviceFee + breakdown.extrasFee == d.quote
-          && breakdown.pickupAt is int && breakdown.pickupAt > request.time.toMillis()
-          && breakdown.pickupAt <= request.time.toMillis() + 15552000000);
-      }
-      function validService(d) {
-        return d.keys().hasOnly(['ownerId','customerName','service','quantity','details','size',
-          'sides','design','designBack','status','quote','pickup','createdAt','updatedAt','version'])
-          && d.ownerId == request.auth.uid
-          && d.customerName is string && d.customerName.size() >= 1 && d.customerName.size() <= 200
-          && d['service'] in ['pvc-id','print-edit','photocopy','bookbind','scan','tarpapel',
-            'school-supplies','laminate','rush-id','vellum-magazine','tarpaulin','brochure-booklet']
-          && d.quantity is int && d.quantity >= 1 && d.quantity <= 1000
-          && d.details is string && d.details.size() <= 1000
-          && d.size is string && d.size.size() <= 120
-          && (d['service'] != 'tarpaulin' || d.size.size() > 0)
-          && (d['service'] in ['pvc-id','rush-id'] && d.sides in ['Single-sided','Double-sided']
-            || !(d['service'] in ['pvc-id','rush-id']) && d.sides == '')
-          && (d.design == null || designFile(d.design))
-          && (d.get('designBack', null) == null
-            || (d.sides == 'Double-sided' && designFile(d.designBack)))
-          && d.createdAt == request.time && d.updatedAt == request.time
-          && d.version == 0 && d.status == 'Submitted' && d.quote == null && d.pickup == '';
-      }
-      function quoteChange(before, after) {
-        return before.status in ['Submitted','Quoted','Declined','Approved'] && after.status == 'Quoted'
-          && after.quote is int && after.quote >= 1 && after.quote <= 200000000
-          && after.pickup is string && after.pickup.size() <= 250
-          && after.pickup.matches('(?s).*[^[:space:]].*') && validQuoteDetails(after);
-      }
-      function sameQuote(before, after) {
-        return before.quote == after.quote && before.pickup == after.pickup
-          && before.get('quoteDetails',null) == after.get('quoteDetails',null);
-      }
-      function progressChange(before, after) {
-        return ([before.status, after.status] in [
-          ['Approved','In progress'], ['In progress','Ready for pickup'], ['Ready for pickup','Completed']])
-          && sameQuote(before, after);
-      }
       allow get: if signedIn() && (!exists(/databases/$(database)/documents/serviceRequests/$(id))
         || participant(resource.data.ownerId));
       allow list: if participant(resource.data.ownerId);
@@ -629,54 +629,87 @@ service cloud.firestore {
         allow update: if staffChecksFile(shopId);
         allow update: if participantReviews(orderId, shopId);
         allow update: if staffEstimatesPickup(shopId);
-        match /messages/{messageId} {
-          function participant() {
-            let order = get(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)).data;
-            return signedIn() && order.ownerId is string
-              && (order.ownerId == request.auth.uid || shopStaff(shopId));
-          }
-          allow read: if participant();
-          allow create: if participant() && request.resource.data.senderId == request.auth.uid
-            && request.resource.data.keys().hasOnly(['senderId','senderRole','text','createdAt'])
-            && request.resource.data.senderRole == (shopStaff(shopId) ? 'Shop' : 'Customer')
-            && request.resource.data.text is string && request.resource.data.text.size() <= 1000
-            && request.resource.data.text.matches('(?s).*[^[:space:]].*')
-            && request.resource.data.createdAt == request.time;
+      }
+      match /serviceRequests/{id} {
+        function participant() {
+          return signedIn() && (resource.data.ownerId == request.auth.uid || shopStaff(shopId));
         }
-        match /pickup/{record} {
-          function before() { return get(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)).data; }
-          function after() { return getAfter(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)).data; }
-          function owner() { return before().ownerId == request.auth.uid; }
-          allow get: if signedIn() && (record == 'secret' && owner()
-            || record == 'payment' && (owner() || shopStaff(shopId)));
-          allow create: if signedIn() && (
-            record == 'secret' && owner() && before().status == 'Ready for Pickup'
-              && request.resource.data.keys().hasOnly(['code']) && validPickupCode(request.resource.data.code)
-            || record == 'proof' && shopStaff(shopId) && before().status == 'Ready for Pickup' && after().status == 'Completed'
-              && request.resource.data.keys().hasOnly(['code','verifiedAt','staffId'])
-              && request.resource.data.verifiedAt == request.time && request.resource.data.staffId == request.auth.uid
-              && validPickupCode(request.resource.data.code)
-              && request.resource.data.code == get(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)/pickup/secret).data.code
-            || record == 'payment' && shopStaff(shopId) && after().status == 'Completed'
-              && request.resource.data.keys().hasOnly(['amount','paidAt','staffId'])
-              && request.resource.data.paidAt == request.time && request.resource.data.staffId == request.auth.uid
-              && request.resource.data.amount is int && request.resource.data.amount > 0 && request.resource.data.amount <= 200000000);
+        allow get: if signedIn() && shopId != 'nano'
+          && (!exists(/databases/$(database)/documents/shops/$(shopId)/serviceRequests/$(id)) || participant());
+        allow list: if shopId != 'nano' && participant();
+        allow create: if signedIn() && shopId != 'nano' && !admin()
+          && !exists(/databases/$(database)/documents/shopStaff/$(request.auth.uid))
+          && get(/databases/$(database)/documents/shops/$(shopId)).data.acceptingOrders == true
+          && !get(/databases/$(database)/documents/shops/$(shopId)).data.get('archived',false)
+          && id.matches('^service-[a-f0-9-]{36}$') && validService(request.resource.data);
+        allow update: if participant()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','quote','pickup','quoteDetails','updatedAt','version'])
+          && request.resource.data.updatedAt == request.time && request.resource.data.version == resource.data.version + 1
+          && (request.resource.data.status != 'Completed'
+            || getAfter(/databases/$(database)/documents/shops/$(shopId)/serviceRequests/$(id)/pickup/proof).data.verifiedAt == request.time)
+          && (shopStaff(shopId) && (quoteChange(resource.data, request.resource.data) || progressChange(resource.data, request.resource.data))
+            || !shopStaff(shopId) && sameQuote(resource.data, request.resource.data)
+              && ((resource.data.status == 'Quoted' && request.resource.data.status in ['Approved','Declined'])
+                || (resource.data.status in ['Submitted','Quoted','Declined'] && request.resource.data.status == 'Cancelled')));
+      }
+      match /{kind}/{id}/messages/{messageId} {
+        function participant() {
+          let owner = get(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)).data.ownerId;
+          return signedIn() && shopId != 'nano' && kind in ['orders','serviceRequests']
+            && owner is string && (owner == request.auth.uid || shopStaff(shopId));
         }
+        allow read: if participant();
+        allow create: if participant() && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['senderId','senderRole','text','createdAt'])
+          && request.resource.data.senderRole == (shopStaff(shopId) ? 'Shop' : 'Customer')
+          && request.resource.data.text is string && request.resource.data.text.size() <= 1000
+          && request.resource.data.text.matches('(?s).*[^[:space:]].*')
+          && request.resource.data.createdAt == request.time;
+      }
+      match /{kind}/{id}/pickup/{record} {
+        function before() { return get(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)).data; }
+        function after() { return getAfter(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)).data; }
+        function owner() { return before().ownerId == request.auth.uid; }
+        function validPickupScope() { return signedIn() && shopId != 'nano' && kind in ['orders','serviceRequests']; }
+        allow get: if validPickupScope() && (record == 'secret' && owner()
+          || record == 'payment' && (owner() || shopStaff(shopId)));
+        allow create: if validPickupScope() && (
+          record == 'secret' && owner() && readyForPickup(kind, before().status)
+            && request.resource.data.keys().hasOnly(['code']) && validPickupCode(request.resource.data.code)
+          || record == 'proof' && shopStaff(shopId) && readyForPickup(kind, before().status) && after().status == 'Completed'
+            && request.resource.data.keys().hasOnly(['code','verifiedAt','staffId'])
+            && request.resource.data.verifiedAt == request.time
+            && request.resource.data.staffId == request.auth.uid
+            && validPickupCode(request.resource.data.code)
+            && request.resource.data.code == get(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)/pickup/secret).data.code
+          || record == 'payment' && shopStaff(shopId) && after().status == 'Completed'
+            && request.resource.data.keys().hasOnly(['amount','paidAt','staffId'])
+            && request.resource.data.paidAt == request.time && request.resource.data.staffId == request.auth.uid
+            && request.resource.data.amount is int && request.resource.data.amount > 0 && request.resource.data.amount <= 200000000);
       }
       match /threadActivity/{key} {
         function staff() { return shopStaff(shopId); }
         function validActivity(d) {
-          let order = get(/databases/$(database)/documents/shops/$(shopId)/orders/$(d.id)).data;
-          return signedIn() && d.keys().hasOnly(['kind','id','ownerId','messageId','shopAt','customerAt'])
-            && d.kind == 'orders' && key == 'orders--' + d.id
-            && order.ownerId == d.ownerId && (staff() || d.ownerId == request.auth.uid);
+          let requestDoc = get(/databases/$(database)/documents/shops/$(shopId)/$(d.kind)/$(d.id)).data;
+          return signedIn() && d.keys().hasOnly(['kind','id','ownerId','messageId','serviceVersion','shopAt','customerAt'])
+            && shopId != 'nano' && d.kind in ['orders','serviceRequests'] && key == d.kind + '--' + d.id
+            && requestDoc.ownerId == d.ownerId && (staff() || d.ownerId == request.auth.uid);
         }
         function hasNewMessage(d) {
-          let message = getAfter(/databases/$(database)/documents/shops/$(shopId)/orders/$(d.id)/messages/$(d.messageId)).data;
+          let message = getAfter(/databases/$(database)/documents/shops/$(shopId)/$(d.kind)/$(d.id)/messages/$(d.messageId)).data;
           return message.senderId == request.auth.uid && message.createdAt == request.time;
         }
+        function hasServiceUpdate(d, keys) {
+          let path = /databases/$(database)/documents/shops/$(shopId)/serviceRequests/$(d.id);
+          let current = getAfter(path).data;
+          return staff() && d.kind == 'serviceRequests' && keys.hasOnly(['shopAt','serviceVersion'])
+            && d.shopAt == request.time && current.updatedAt == request.time
+            && current.version == d.serviceVersion && current.version == get(path).data.version + 1
+            && current.status in ['Quoted','Ready for pickup'];
+        }
         function validTimestamp(d, keys) {
-          return hasNewMessage(d) && (staff()
+          return d.kind == 'serviceRequests' && keys.hasAny(['serviceVersion']) && hasServiceUpdate(d, keys)
+            || hasNewMessage(d) && (staff()
             ? keys.hasOnly(['shopAt','messageId']) && d.shopAt == request.time
             : keys.hasOnly(['customerAt','messageId']) && d.customerAt == request.time);
         }

@@ -189,7 +189,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
     : orderId ? scopedKey(user.uid, orderId, hash) : `hosted/${user.uid}/${hash}.pdf`;
    if (request.method === 'PUT') {
     if (orderId) {
-     const forService = !shopId && /^service-[a-f0-9-]{36}$/.test(orderId);
+     const forService = /^service-[a-f0-9-]{36}$/.test(orderId);
      const prior = await firestore(user, shopPath(shopId,forService ? 'serviceRequests' : 'orders',orderId).join('/'));
      if (prior.response.ok) {
       const owner = value(prior.data, 'ownerId')?.stringValue;
@@ -227,12 +227,13 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   if (path === '/api/document-retention' && request.method === 'POST') return sweepExpired(user, env, request);
   const cleanupId = path.startsWith('/api/document-cleanup/') ? path.slice('/api/document-cleanup/'.length) : '';
   if (request.method === 'POST' && validRequestId.test(cleanupId)) return removeCompletedPdf(user, env, cleanupId);
-  const service=/^\/api\/service-documents\/(service-[a-f0-9-]{36})$/.exec(path);
+  const service=/^\/api\/(?:shops\/(?<shopId>[a-f0-9-]{36})\/)?service-documents\/(?<id>service-[a-f0-9-]{36})$/.exec(path);
   if(service && request.method==='GET'){
-   const {response,data}=await firestore(user,'serviceRequests/'+service[1]);
+   const {shopId,id}=service.groups;
+   const {response,data}=await firestore(user,shopPath(shopId,'serviceRequests',id).join('/'));
    if(!response.ok) fail(403,'document/access-denied','You do not have access to this design.');
    const owner=value(data,'ownerId')?.stringValue;
-   if(!owner || (owner!==user.uid && !await nanoOperator(user))) {
+   if(!owner || (!shopId && owner!==user.uid && !await nanoOperator(user))) {
     fail(403,'document/access-denied','You do not have access to this design.');
    }
    if (value(data, 'documentDeletedAt')?.integerValue) fail(410, 'document/removed', 'The shop’s retention period has ended for this design.');
@@ -240,7 +241,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
    if (!['front','back'].includes(side)) fail(404,'document/not-found','This design is unavailable.');
    const hash=value(data,side === 'back' ? 'designBack' : 'design')?.mapValue?.fields?.fileHash?.stringValue;
    if(!validHash.test(hash||'')) fail(404,'document/not-found','This design is unavailable.');
-   return download(env,scopedKey(owner,service[1],hash));
+   return download(env,shopId ? shopDocumentKey(shopId,owner,id,hash) : scopedKey(owner,id,hash));
   }
   const order=/^\/api\/(?:shops\/(?<shopId>[a-f0-9-]{36})\/)?documents\/(?<orderId>[A-Za-z0-9_-]{1,128})$/.exec(path);
   if(order&&request.method==='GET'){

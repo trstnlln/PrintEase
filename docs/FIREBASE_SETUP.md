@@ -75,6 +75,8 @@ Deploying `firestore:indexes` creates the index from the repository. If using th
 
 The web **Orders** page reads the signed-in customer's orders across shops. Firestore stores recent message activity under each shop and each user's acknowledgment in a private `threadReads` subcollection. Customers see new messages, pending quotes, and ready-for-pickup updates in Orders. Background pickup alerts are available for Nano Print Alangilan.
 
+After publishing the current rules, assigned staff at Gigaprint and other listed shops see **Needs reply**, **Needs quote**, **Ready for pickup**, and **Service requests** in their queue. Customers choose the shop before creating a service request. The quote, attachments, messages, pickup code, and payment record stay with that shop.
+
 Rules enforce student ownership, quote validation, document path/hash binding, immutable submitted details, allowed status transitions and atomic queue numbers. Clients cannot grant themselves an administrator role. The current rules also enable administrator pickup estimates and contact settings, private per-user web push subscriptions and administrator delivery receipts. They also enforce quoted-price approval, same-order corrections, requested add-ons and the eligibility check for completed PDF cleanup. Republish them when updating to the pickup experience version.
 
 ## 5. Create the shop administrator

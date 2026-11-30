@@ -8,7 +8,7 @@ import { authView, dashboard, requestView, detailView, settingsView, icon, insta
 import { accountView, shell } from "./workspace-view.mjs";
 import { PickupDesk, pickupCard, validPickupCode } from "./pickup.mjs";
 import { OrderHistory, historyView } from "./history.mjs";
-import { ServiceDesk, serviceView, inboxView, adminPriorities } from "./service-desk.mjs";
+import { ServiceDesk, serviceView, inboxView, adminPriorities, servicesAvailable } from "./service-desk.mjs";
 import * as db from "./db.mjs";
 import { PreviewDialog } from "./preview-dialog.mjs";
 import { ShopDirectory, directoryView, homeShopList, listedShops, queueShopPicker } from "./shop-directory.mjs";
@@ -166,7 +166,7 @@ class PrintEase {
     }
     if (route === "settings" && !this.s.session?.admin) this.s.route = "account";
     if (route === "shops" && !this.canOpenShops()) this.s.route = "home";
-    if (this.s.shopId && ["services", "service-new", "service-detail"].includes(route)) this.s.route = "home";
+    if (!servicesAvailable(this.s) && ["services", "service-new", "service-detail"].includes(route)) this.s.route = "orders";
     if (this.s.session?.admin && this.s.route === "request") this.s.route = "orders";
     if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(this.s.route)) this.s.route = "orders";
   }
@@ -197,7 +197,7 @@ class PrintEase {
   go(route, id = "") {
     if (this.s.busy || (route === "shops" && !this.canOpenShops())) return;
     if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(route)) return;
-    if (this.s.shopId && ["services", "service-new", "service-detail"].includes(route)) return;
+    if (!servicesAvailable(this.s) && ["services", "service-new", "service-detail"].includes(route)) return;
     if (route === "settings") {
       if (!this.s.session?.admin) return;
       this.s.shopEdit = structuredClone(this.s.settings);
@@ -875,10 +875,10 @@ class PrintEase {
     this.saveDraft().catch(error => this.toast(errorMessage(error)));
   }
   async updateService(action, version, input) {
-    const { id, request, enhanced, local } = this.services;
+    const { id, request, enhanced, local, shopId } = this.services;
     const alert = action === "quote" || (action === "progress" && request?.status === "In progress");
     await this.services.update(action, version, input);
-    if (alert && enhanced && !local) {
+    if (alert && enhanced && !local && !shopId) {
       pushRequest(this.backend.auth?.currentUser, "service/" + encodeURIComponent(id) + "/" + (version + 1)).catch(() => {});
     }
   }
