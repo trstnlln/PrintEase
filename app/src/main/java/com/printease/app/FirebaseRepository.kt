@@ -631,11 +631,14 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
         withTimeout(25000) {
             db.runTransaction { tx ->
                     val ref = db.collection("shopSettings").document("current")
-                    val old = ShopSettings.fromMap(tx.get(ref).data)
+                    val previous = tx.get(ref).data
+                    val old = ShopSettings.fromMap(previous)
                     check(old.version == settings.version) {
                         "Shop details changed. Refresh and try again."
                     }
-                    tx.set(ref, settings.copy(version = old.version + 1).toMap())
+                    val updated = settings.copy(version = old.version + 1).toMap()
+                    val catalog = previous?.get("serviceCatalog")
+                    tx.set(ref, if (catalog == null) updated else updated + ("serviceCatalog" to catalog))
                 }
                 .await()
         }
