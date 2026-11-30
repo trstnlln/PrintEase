@@ -161,6 +161,28 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
  assert.equal(app.s.route,'home');
 });
 
+test('PrintEase Admin Home lists every active shop and Shop Staff Home stays in its assigned shop', async t => {
+ const app=await setup(t);
+ await app.backend.login(true);
+ const nano={...app.s.settings,id:'',name:'Nano Print Alangilan'};
+ const giga={...nano,id:'aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa',name:'Gigaprint'};
+ app.s.shopsAvailable=true;
+ app.s.session.manageShops=true;
+ app.backend.shops=async()=>[nano,giga,{...giga,id:'closed',name:'Closed Shop',archived:true}];
+ app.go('home');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ const directory=document.querySelector('.home-shops');
+ assert.deepEqual([...directory.querySelectorAll('h3')].map(heading=>heading.textContent),['Nano Print Alangilan','Gigaprint']);
+ assert.equal(directory.querySelector('[data-action="select-shop"]'),null);
+ assert.equal(document.querySelector('[data-action="open-shops"]').textContent,'Manage printing shops');
+ app.s.session.manageShops=false;
+ app.s.shopId=giga.id;
+ app.s.settings=giga;
+ app.render();
+ assert.equal(document.querySelector('.home-shops'),null);
+ assert.equal(document.querySelector('.shop-card h3').textContent,'Gigaprint');
+});
+
 test('shop staff can edit their own profile and the platform admin can delete after confirmation',async t=>{
  const app=await setup(t);
  await app.backend.login(true);

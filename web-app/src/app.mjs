@@ -172,7 +172,7 @@ class PrintEase {
     const s = this.s;
     this.directory.sync(s, this.backend);
     s.shopMedia = this.directory.rows.find(shop => shop.id === (s.shopId || ""))?.media;
-    const shopList = s.route === "home" && s.session && !s.session.admin && s.shopsAvailable
+    const shopList = s.route === "home" && s.shopsAvailable && s.session && (!s.session.admin || s.session.manageShops)
       ? homeShopList(s, this.directory) : "";
     this.services.syncAccount(s, this.backend);
     this.services.sync(s, this.backend);
