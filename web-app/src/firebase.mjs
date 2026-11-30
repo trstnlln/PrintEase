@@ -8,6 +8,7 @@ import { getFirestore, collection, query, where, orderBy, limit, onSnapshot, doc
 import { getStorage, ref, getBytes } from "firebase/storage";
 import { dayKey, canTransition, makeOrder, online, timeout, MAX_BYTES, validateOptions, defaultShop, validateShop, queueStatus, sameOptions, validPickupTime } from "./model.mjs";
 import { shopPath, shopSettingsPath, validShopId } from "./shop-scope.mjs";
+import { shopMediaId } from "./shop-media.mjs";
 class FirebaseBackend {
   constructor(config, change, documents = new HostedDocuments()) {
     this.documents = documents;
@@ -25,6 +26,7 @@ class FirebaseBackend {
     this.settings = defaultShop();
     this.shopId = "";
     this.shopsAvailable = false;
+    this.shopArchiveAvailable = false;
     this.settingsError = null;
     this.queueStatus = null;
     this.reviewAvailable = false;
@@ -54,6 +56,7 @@ class FirebaseBackend {
       this.settings = defaultShop();
       this.shopId = "";
       this.shopsAvailable = false;
+      this.shopArchiveAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -71,6 +74,7 @@ class FirebaseBackend {
       this.settings = defaultShop();
       this.shopId = "";
       this.shopsAvailable = false;
+      this.shopArchiveAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -89,9 +93,10 @@ class FirebaseBackend {
       } catch {
       }
       const manageShops = token.claims.admin === true || consoleAdmin;
-      const [shopsAvailable, staffId] = await Promise.all([
+      const [shopsAvailable, staffId, canArchive] = await Promise.all([
         timeout(getDocFromServer(doc(this.db, "capabilities", "multi-shop-v1")), 6000).then(() => true, () => false),
-        timeout(getDocFromServer(doc(this.db, "shopStaff", user.uid)), 6000).then(snap => snap.data()?.shopId, () => "")
+        timeout(getDocFromServer(doc(this.db, "shopStaff", user.uid)), 6000).then(snap => snap.data()?.shopId, () => ""),
+        manageShops && timeout(getDocFromServer(doc(this.db, "capabilities", "shop-admin-v2")), 6000).then(() => true, () => false)
       ]);
       if (generation !== this.generation) return;
       const assignedShop = shopsAvailable && validShopId(staffId) ? staffId : "";
@@ -110,6 +115,7 @@ class FirebaseBackend {
       }
       this.shopId = shopId;
       this.shopsAvailable = shopsAvailable;
+      this.shopArchiveAvailable = canArchive;
       this.session = { uid: user.uid, name: user.displayName || user.email?.split("@")[0] || "Customer", email: user.email, admin: isAdmin, manageShops, shopId, photoUrl: user.photoURL || null, provider: user.providerData?.some((p) => p.providerId === "google.com") ? "google" : "email" };
       this.emit();
       timeout(getDocFromServer(doc(this.db, "capabilities", "print-review-v1")), 10000).then(() => {
@@ -206,7 +212,7 @@ class FirebaseBackend {
     }, () => {});
   }
   emit() {
-    this.change({ session: this.session, shopId: this.shopId, shopsAvailable: this.shopsAvailable, orders: this.orders, ready: true, cached: this.cache, settings: this.settings, settingsError: this.settingsError, queueStatus: this.queueStatus, reviewAvailable: this.reviewAvailable, paperSizesAvailable: this.paperSizesAvailable, printToolsAvailable: this.printToolsAvailable, syncError: this.error || this.persistenceWarning || null });
+    this.change({ session: this.session, shopId: this.shopId, shopsAvailable: this.shopsAvailable, shopArchiveAvailable: this.shopArchiveAvailable, orders: this.orders, ready: true, cached: this.cache, settings: this.settings, settingsError: this.settingsError, queueStatus: this.queueStatus, reviewAvailable: this.reviewAvailable, paperSizesAvailable: this.paperSizesAvailable, printToolsAvailable: this.printToolsAvailable, syncError: this.error || this.persistenceWarning || null });
   }
   google() {
     online();
@@ -243,8 +249,21 @@ class FirebaseBackend {
   }
   async shops() {
     if (!this.shopsAvailable || !this.session) throw new Error("The shop directory is unavailable.");
-    const snap = await timeout(getDocsFromServer(query(collection(this.db, "shops"), orderBy("name"), limit(100))));
-    return snap.docs.map(record => ({ id: record.id, ...validateShop(record.data()) }));
+    const mediaPromise = this.documents.shopMedia().catch(() => []);
+    const entry = (id, settings, media) => ({
+      ...validateShop(settings), id, media: media.find(item => item.id === shopMediaId(id))
+    });
+    if (this.session.admin && !this.session.manageShops) {
+      const id = this.shopId;
+      const [record, media] = await Promise.all([timeout(getDocFromServer(doc(this.db, ...shopSettingsPath(id)))), mediaPromise]);
+      return record.exists() ? [entry(id, record.data(), media)] : [];
+    }
+    const [snap, nano, media] = await Promise.all([
+      timeout(getDocsFromServer(query(collection(this.db, "shops"), orderBy("name")))),
+      timeout(getDocFromServer(doc(this.db, ...shopSettingsPath("")))),
+      mediaPromise
+    ]);
+    return [entry("", nano.exists() ? nano.data() : defaultShop(), media), ...snap.docs.map(record => entry(record.id, record.data(), media))];
   }
   async selectShop(shopId) {
     online();
@@ -275,6 +294,44 @@ class FirebaseBackend {
       if (existing.exists()) throw new Error("This shop already exists. Open the shop directory.");
       tx.set(shop, { ...profile, version: 1, retentionDays: 0 });
       tx.set(assignment, { shopId });
+    }));
+  }
+  async editShop(shopId, fields, version) {
+    online();
+    if (!this.canEditShop(shopId)) throw new Error("You can edit the details for your own shop.");
+    if (shopId && !validShopId(shopId)) throw new Error("Choose a printing shop.");
+    const target = doc(this.db, ...shopSettingsPath(shopId));
+    await timeout(runTransaction(this.db, async tx => {
+      const snapshot = await tx.get(target);
+      if (shopId && !snapshot.exists()) throw new Error("This shop is unavailable.");
+      const current = snapshot.exists() ? snapshot.data() : defaultShop();
+      if (current.archived) throw new Error("This shop has been deleted.");
+      const next = validateShop({ ...current, ...fields });
+      const keys = ["name", "address", "pickupHours", "contactEmail"];
+      if (keys.every(key => (next[key] || "") === (current[key] || ""))) return;
+      if (version !== current.version) throw new Error("Shop details changed. Reopen the shop and try again.");
+      tx.set(target, { ...current, ...Object.fromEntries(keys.map(key => [key, next[key]])), version: current.version + 1 });
+    }));
+  }
+  async saveShopMedia(shopId, form) {
+    online();
+    if (!this.canEditShop(shopId)) throw new Error("You can edit the details for your own shop.");
+    return this.documents.saveShopMedia(this.auth.currentUser, shopId, form);
+  }
+  canEditShop(shopId) {
+    return this.shopsAvailable && this.session?.admin && (this.session.manageShops || shopId === this.shopId);
+  }
+  async archiveShop(shopId) {
+    online();
+    if (!this.session?.manageShops || !this.shopArchiveAvailable) throw new Error("Shop deletion requires the latest Firestore rules and a PrintEase admin.");
+    if (shopId && !validShopId(shopId)) throw new Error("Choose a printing shop.");
+    const target = doc(this.db, ...shopSettingsPath(shopId));
+    await timeout(runTransaction(this.db, async tx => {
+      const snapshot = await tx.get(target);
+      if (shopId && !snapshot.exists()) throw new Error("This shop is unavailable.");
+      const current = snapshot.exists() ? snapshot.data() : defaultShop();
+      if (current.archived) return;
+      tx.set(target, { ...current, archived: true, acceptingOrders: false, version: current.version + 1 });
     }));
   }
   async submit(draft, onProgress) {

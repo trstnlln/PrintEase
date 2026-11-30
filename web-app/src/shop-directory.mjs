@@ -1,11 +1,12 @@
-import { defaultShop, errorMessage, escapeHtml as e } from "./model.mjs";
+import { defaultShop, errorMessage, escapeHtml as e, validateShop } from "./model.mjs";
+import { googleMapsUrl, SHOP_PHOTO_MB, shopMediaForm, shopPhotoUrl } from "./shop-media.mjs";
 import { icon } from "./view.mjs";
 
 const fields = [
   ["name", "Shop name", 100],
   ["address", "Pickup address", 300],
   ["pickupHours", "Pickup hours", 200],
-  ["staffUid", "Staff Firebase UID", 128]
+  ["contactEmail", "Shop email (optional)", 254]
 ];
 
 export class ShopDirectory {
@@ -22,12 +23,16 @@ export class ShopDirectory {
       this.backend = backend;
       this.rows = [];
       this.form = {};
+      this.editor = null;
       this.id = null;
-      this.loaded = false;
+      this.route = null;
       this.loading = false;
       this.error = null;
     }
-    if (uid && state.route === "shops" && !this.loaded && !this.loading) this.load();
+    const route = uid && state.online && ["home", "account", "shops", "detail"].includes(state.route) ? state.route : null;
+    const refresh = route && route !== this.route;
+    this.route = route;
+    if (refresh && !this.loading) this.load();
   }
 
   async load() {
@@ -41,53 +46,168 @@ export class ShopDirectory {
       if (uid === this.uid && backend === this.backend) this.error = errorMessage(error);
     } finally {
       if (uid === this.uid && backend === this.backend) {
-        this.loaded = true;
         this.loading = false;
         this.render();
       }
     }
   }
 
+  startEditing(shop) {
+    this.editor = { ...shop, mapUrl: shop.media?.mapUrl || "" };
+  }
+
+  readField(target) {
+    const model = target.form?.id === "edit-shop-form" ? this.editor : this.form;
+    if (!model) return;
+    if (target.hasAttribute("data-shop-photo")) {
+      const file = target.files?.[0];
+      if (file) {
+        model.photo = file;
+        this.render();
+      }
+    } else {
+      model[target.dataset.shopField] = target.value;
+    }
+  }
+
   async add() {
-    const { name, address, pickupHours, staffUid } = this.form;
+    const draft = this.form;
     const { uid, backend } = this;
+    const profile = validateShop({ ...defaultShop(), ...profileFields(draft), version: 0 });
+    const form = shopMediaForm(draft.mapUrl || "", draft.photo);
     this.id ??= crypto.randomUUID();
-    await backend.createShop(this.id, {
-      ...defaultShop(), name: name?.trim(), address: address?.trim(), pickupHours: pickupHours?.trim(),
-      acceptingOrders: true, contactEmail: "", version: 0,
-      rates: { bw: 2, color: 10, legalExtra: 1 }
-    }, staffUid?.trim());
+    const id = this.id;
+    await backend.createShop(id, profile, draft.staffUid?.trim() || "");
+    try {
+      if (draft.mapUrl || draft.photo) await backend.saveShopMedia(id, form);
+    } catch (error) {
+      if (uid === this.uid && backend === this.backend) {
+        this.editor = { ...profile, id, version: 1, mapUrl: draft.mapUrl, photo: draft.photo };
+        this.form = {};
+        this.id = null;
+        await this.load();
+      }
+      throw new Error("The shop was added. Save its photo or location again. " + errorMessage(error));
+    }
     if (uid !== this.uid || backend !== this.backend) return;
     this.form = {};
     this.id = null;
     await this.load();
   }
+
+  async save() {
+    const editor = this.editor;
+    const { uid, backend } = this;
+    if (!editor) return;
+    const fields = profileFields(editor);
+    const form = shopMediaForm(editor.mapUrl || "", editor.photo);
+    await backend.editShop(editor.id, fields, editor.version);
+    if (editor.photo || (editor.media?.mapUrl || "") !== (form.get("mapUrl") || "")) {
+      try {
+        await backend.saveShopMedia(editor.id, form);
+      } catch (error) {
+        throw new Error("The shop details were saved. Save its photo or location again. " + errorMessage(error));
+      }
+    }
+    if (uid !== this.uid || backend !== this.backend) return;
+    this.editor = null;
+    await this.load();
+  }
+}
+
+function profileFields(model) {
+  return Object.fromEntries(fields.map(([name]) => [name, model[name]?.trim() || ""]));
+}
+
+export function listedShops(state, directory) {
+  const selected = state.shopId || "";
+  const scopedStaff = state.session?.admin && !state.session?.manageShops;
+  const rows = directory.rows.filter(shop => !scopedStaff || shop.id === selected);
+  const fallback = scopedStaff ? { ...state.settings, id: selected } : { ...defaultShop(), id: "" };
+  const shops = rows.some(shop => shop.id === fallback.id) ? rows : [fallback, ...rows];
+  return shops.map(shop => shop.id === selected && state.settings && !state.settingsError
+    ? { ...shop, ...state.settings } : shop);
+}
+
+function directoryStatus(directory, disabled) {
+  const loading = directory.loading ? '<p role="status">Loading shops…</p>' : "";
+  const error = directory.error ? `<div class="notice error" role="alert">${e(directory.error)}</div><button class="button outline" data-action="reload-shops" ${disabled}>Try again</button>` : "";
+  return loading + error;
+}
+
+function shopTile(state, shop, disabled) {
+  const canEdit = state.session.admin && (state.session.manageShops || shop.id === state.shopId);
+  const photo = shopPhotoUrl(shop.id, shop.media);
+  const mapUrl = googleMapsUrl(shop.media?.mapUrl);
+  return `<article class="card shop-list-item">
+    ${photo ? `<img class="shop-list-photo" src="${e(photo)}" alt="" loading="lazy" width="480" height="270">` : ""}
+    <div class="shop-list-details">
+      <h3>${e(shop.name)}</h3>
+      <p class="small">${e(shop.address)}</p>
+      <p class="small">${e(shop.pickupHours)}</p>
+      <span class="availability ${shop.acceptingOrders && !shop.archived ? "" : "paused"}">${shop.archived ? "Deleted shop" : shop.acceptingOrders ? "Accepting requests" : "Requests paused"}</span>
+    </div>
+    <div class="shop-list-actions">
+      ${mapUrl ? `<a class="button outline" href="${e(mapUrl)}" target="_blank" rel="noopener noreferrer">${icon("location")} View map</a>` : ""}
+      ${canEdit && !shop.archived ? `<button class="button outline" data-action="edit-shop" data-id="${e(shop.id)}" ${disabled}>Edit details</button>` : ""}
+      ${state.session.manageShops && state.shopArchiveAvailable && !shop.archived ? `<button class="button outline" data-action="delete-shop" data-id="${e(shop.id)}" ${disabled}>Delete shop</button>` : ""}
+      ${state.session.admin ? "" : shop.id === (state.shopId || "")
+        ? '<span class="badge">Selected shop</span>'
+        : `<button class="button outline" data-action="select-shop" data-id="${e(shop.id)}" aria-label="Open ${e(shop.name)}" ${disabled}>${shop.archived ? "View past orders" : "Open shop"}</button>`}
+    </div>
+  </article>`;
+}
+
+export function homeShopList(state, directory) {
+  const disabled = state.busy || !state.online ? "disabled" : "";
+  const shops = listedShops(state, directory).filter(shop => !shop.archived);
+  return `<section class="stack home-shops" aria-labelledby="home-shops-title">
+    <h2 id="home-shops-title">Print shops</h2>
+    ${directoryStatus(directory, disabled)}
+    ${shops.length ? `<div class="grid shop-list">${shops.map(shop => shopTile(state, shop, disabled)).join("")}</div>` : '<p class="muted">No shops are available right now.</p>'}
+  </section>`;
+}
+
+function shopForm(model, disabled, edit = false) {
+  const prefix = edit ? "edit-shop" : "add-shop";
+  const name = edit ? "Edit shop details" : "Add a printing shop";
+  const photo = edit && shopPhotoUrl(model.id, model.media);
+  return `<form id="${prefix}-form" class="card form">
+    <h2 tabindex="-1">${name}</h2>
+    ${edit ? "" : '<p class="small">Have a staff member sign in to PrintEase first. Use their UID from Firebase Authentication → Users.</p>'}
+    ${fields.map(([key, label, max]) => `<label>${label}<input id="${prefix}-${key}" data-shop-field="${key}" name="${key}" maxlength="${max}"
+      value="${e(model[key] || "")}" ${key === "contactEmail" ? 'type="email"' : 'minlength="2" required'} ${disabled}></label>`).join("")}
+    ${edit ? "" : `<label>Staff Firebase UID<input id="${prefix}-staffUid" data-shop-field="staffUid" name="staffUid" maxlength="128"
+      value="${e(model.staffUid || "")}" autocapitalize="off" spellcheck="false" required ${disabled}></label>`}
+    <label>Google Maps link<input id="${prefix}-mapUrl" type="url" data-shop-field="mapUrl" name="mapUrl" maxlength="2048"
+      value="${e(model.mapUrl || "")}" placeholder="https://maps.app.goo.gl/…" ${disabled}>
+      <small>In Google Maps, open the shop and tap Share → Copy link.</small></label>
+    <div class="stack">
+      <p><strong>Shop photo</strong></p>
+      ${photo ? `<img class="shop-list-photo" src="${e(photo)}" alt="Current photo of ${e(model.name)}" width="480" height="270">` : ""}
+      <input type="file" id="${prefix}-photo" accept="image/jpeg,image/png,.jpg,.jpeg,.png" data-shop-photo hidden ${disabled}>
+      <button class="button outline" type="button" data-action="choose-shop-photo" data-input="${prefix}-photo" ${disabled}>${model.photo || photo ? "Replace photo" : "Choose photo"}</button>
+      <small role="status">${model.photo ? e(model.photo.name) : `JPG or PNG · Up to ${SHOP_PHOTO_MB} MB`}</small>
+    </div>
+    <div class="row wrap"><button class="button" type="submit" ${disabled}>${edit ? "Save shop details" : "Add shop"}</button>
+      ${edit ? '<button class="button outline" type="button" data-action="cancel-shop-edit">Cancel</button>' : ""}</div>
+  </form>`;
 }
 
 export function directoryView(state, directory) {
   const manager = state.session.manageShops;
-  const shops = [{ ...defaultShop(), id: "" }, ...directory.rows];
+  const stores = listedShops(state, directory);
+  const active = stores.filter(shop => !shop.archived);
+  const archived = stores.filter(shop => shop.archived);
   const disabled = state.busy || !state.online ? "disabled" : "";
-  return `<div class="page-title"><div><h1>Print shops</h1>
-    <p class="muted">${manager ? "Add a shop near campus and assign an account to manage its print queue." : "Choose where to send your files and pick up your prints."}</p></div></div>
+  const renderShops = shops => shops.map(shop => shopTile(state, shop, disabled)).join("");
+  return `<div class="page-title"><div><h1>${state.session.admin && !manager ? "Your shop" : "Print shops"}</h1>
+    <p class="muted">${state.session.admin ? "Manage shop details shown to customers." : "Choose where to send your files and pick up your prints."}</p></div></div>
     <div class="stack">
-      ${directory.loading ? '<p role="status">Loading shops…</p>' : ""}
-      ${directory.error ? `<div class="notice error" role="alert">${e(directory.error)}</div><button class="button outline" data-action="reload-shops" ${disabled}>Try again</button>` : ""}
-      ${shops.map(shop => `<section class="card stack">
-        <div class="row">${icon("store")}<h2>${e(shop.name)}</h2></div>
-        <p>${e(shop.address)}</p><p class="small">${e(shop.pickupHours)}</p>
-        ${shop.id ? `<p class="small">${shop.acceptingOrders ? "Accepting requests" : "Requests paused"}</p>` : ""}
-        ${manager ? "" : shop.id === (state.shopId || "")
-          ? '<span class="badge">Selected shop</span>'
-          : `<button class="button outline" data-action="select-shop" data-id="${e(shop.id)}" ${disabled}>Open shop</button>`}
-      </section>`).join("")}
-      ${manager ? `<form id="add-shop-form" class="card form">
-        <h2>Add a printing shop</h2>
-        <p class="small">Have a staff member sign in to PrintEase first. Use their UID from Firebase Authentication → Users.</p>
-        ${fields.map(([name, label, length]) => `<label>${label}<input id="shop-directory-${name}" data-shop-field="${name}" name="${name}" maxlength="${length}"
-          value="${e(directory.form[name] || "")}" ${name === "staffUid" ? 'autocapitalize="off" spellcheck="false"' : 'minlength="2"'} required ${disabled}></label>`).join("")}
-        <p class="small">New shops use sample estimates until staff confirms their rates in Account.</p>
-        <button class="button" type="submit" ${disabled}>${state.busy ? "Saving…" : "Add shop"}</button>
-      </form>` : ""}
+      ${directoryStatus(directory, disabled)}
+      ${directory.editor ? shopForm(directory.editor, disabled, true) : ""}
+      ${active.length ? `<div class="grid shop-list">${renderShops(active)}</div>` : ""}
+      ${archived.length ? `<section class="stack"><h2>Past shops</h2><div class="grid shop-list">${renderShops(archived)}</div></section>` : ""}
+      ${manager && !directory.editor ? shopForm(directory.form, disabled) : ""}
     </div>`;
 }

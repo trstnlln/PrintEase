@@ -2,6 +2,8 @@ import {createPushApi} from './push.mjs';
 import {firebaseConfig} from '../src/config.mjs';
 import {MAX_BYTES as LIMIT, MAX_FILE_MB} from '../src/model.mjs';
 import {shopDocumentKey,shopPath} from '../src/shop-scope.mjs';
+import {SHOP_MEDIA_PATH} from '../src/shop-media.mjs';
+import {shopMediaApi} from './shop-media.mjs';
 const SITE='https://printease-campus.consideratefennel8.chatgpt.site';
 class HttpError extends Error{constructor(status,code,message){super(message);this.status=status;this.code=code;}}
 const fail=(status,code,message)=>{throw new HttpError(status,code,message);};
@@ -37,6 +39,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   const {response,data}=await firestore(user,'admins/'+encodeURIComponent(user.uid));return response.ok&&value(data,'enabled')?.booleanValue===true;
  }
  const pushApi=createPushApi({authorize,administrator,firestore,json,fail,origin,now,fetchImpl});
+ const shopMedia=shopMediaApi({authorize,administrator,firestore,json,fail});
  const validRequestId = /^[A-Za-z0-9_-]{1,128}$/;
  const validHash = /^[a-f0-9]{64}$/;
  const scopedKey = (owner, id, hash) => `hosted/${owner}/${id}/${hash}.pdf`;
@@ -218,6 +221,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
  }
  async function api(request,env,path){
   if(path.startsWith('/api/push/'))return pushApi(request,env,path);
+  if(path===SHOP_MEDIA_PATH||path.startsWith(SHOP_MEDIA_PATH+'/'))return shopMedia(request,env,path);
   if(path==='/api/status'&&request.method==='GET')return json({ready:!!env.BUCKET,documentStore:'hosted',maxBytes:LIMIT});
   if(!env.BUCKET)fail(503,'document/storage-not-ready','PDF storage is not ready yet. Keep your draft and try again later.');
   const user=await authorize(request);

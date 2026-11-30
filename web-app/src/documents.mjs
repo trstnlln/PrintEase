@@ -1,5 +1,6 @@
 import {MAX_BYTES,MAX_FILE_MB,timeout} from './model.mjs';
 import {shopDocumentKey,validShopId} from './shop-scope.mjs';
+import {SHOP_MEDIA_PATH,shopMediaId} from './shop-media.mjs';
 const UPLOAD_TIMEOUT_MS = 150000;
 export const DOCUMENT_ORIGIN='https://printease-campus.consideratefennel8.chatgpt.site';
 export class HostedDocuments {
@@ -38,6 +39,16 @@ export class HostedDocuments {
    method:'POST',headers:await this.headers(user),cache:'no-store'
   }),30000));
   return (await response.json()).removed === true;
+ }
+ async shopMedia(){
+  const response=await this.response(await timeout(this.request(this.baseUrl+SHOP_MEDIA_PATH,{cache:'no-store'}),10000));
+  return response.json();
+ }
+ async saveShopMedia(user,shopId,form){
+  const response=await this.response(await timeout(this.request(this.baseUrl+SHOP_MEDIA_PATH+'/'+shopMediaId(shopId),{
+   method:'PUT',headers:await this.headers(user),body:form
+  }),30000));
+  return response.json();
  }
  async sweepRetention(user,kind,after){
   const url=new URL(this.baseUrl+'/api/document-retention');

@@ -54,6 +54,8 @@ Alternatively, open the existing database → Rules, replace the editor with the
 
 The current rules enable **Account → Manage printing shops** in the live website for PrintEase administrators. Assign staff using the UID of their existing Authentication account. Create that account by signing in to PrintEase first. The assignment created by the app grants access to that shop’s queue. Use `admins/<uid>` only for the PrintEase administrator role.
 
+PrintEase admins can add shops, edit their details and delete them from the active list. Shop staff can edit their assigned shop using **Account → Your shop details → Edit details**. Deleting a shop pauses new requests and keeps previous orders available under **Past shops**. Publish the current rules to enable deletion and restrict shop access for staff.
+
 The orders list needs this collection-scope composite index on `orders`:
 
 | Field | Direction |

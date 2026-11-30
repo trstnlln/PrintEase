@@ -149,7 +149,7 @@ service cloud.firestore {
     }
     // A permitted read of this fixed path lets clients detect the published rule version.
     match /capabilities/{capability} {
-      allow get: if signedIn() && capability in ['print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2','pickup-v1','multi-shop-v1'];
+      allow get: if signedIn() && capability in ['print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2','pickup-v1','multi-shop-v1','shop-admin-v2'];
     }
     function validOrder(d,orderId) {
       // All required fields are accessed below; a missing field rejects the write.
@@ -536,7 +536,7 @@ service cloud.firestore {
     }
     function validSettings(d) {
       return d.keys().hasAll(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version'])
-        && d.keys().hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock'])
+        && d.keys().hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock','archived'])
         && d.name is string && d.name.size() >= 2 && d.name.size() <= 100
         && d.address is string && d.address.size() >= 2 && d.address.size() <= 300
         && d.pickupHours is string && d.pickupHours.size() >= 2 && d.pickupHours.size() <= 200
@@ -548,7 +548,15 @@ service cloud.firestore {
         && (d.get('pickupSchedule',null) == null || validSchedule(d.pickupSchedule))
         && (!d.keys().hasAny(['paperStock']) || validPaperStock(d.paperStock))
         && d.acceptingOrders is bool && validRates(d.rates)
+        && d.get('archived',false) is bool
+        && (!d.get('archived',false) || d.acceptingOrders == false)
         && d.retentionDays in [0,7,14,30] && d.version is int;
+    }
+    function preservesArchivedShop() {
+      return !resource.data.get('archived',false) || request.resource.data.get('archived',false);
+    }
+    function canBrowseShops() {
+      return signedIn() && (!exists(/databases/$(database)/documents/shopStaff/$(request.auth.uid)) || admin());
     }
     match /queueStatus/{id} {
       allow get: if signedIn() && id == 'current';
@@ -558,9 +566,10 @@ service cloud.firestore {
       allow list, delete: if false;
     }
     match /shopSettings/{id} {
-      allow read: if signedIn() && id == 'current';
+      allow read: if canBrowseShops() && id == 'current';
       allow create: if admin() && id == 'current' && validSettings(request.resource.data) && request.resource.data.version == 1;
-      allow update: if admin() && id == 'current' && validSettings(request.resource.data) && request.resource.data.version == resource.data.version + 1;
+      allow update: if admin() && id == 'current' && validSettings(request.resource.data)
+        && preservesArchivedShop() && request.resource.data.version == resource.data.version + 1;
       allow delete: if false;
     }
     match /shopStaff/{uid} {
@@ -571,11 +580,14 @@ service cloud.firestore {
       allow delete: if admin();
     }
     match /shops/{shopId} {
-      allow read: if signedIn();
+      allow get: if canBrowseShops() || shopStaff(shopId);
+      allow list: if canBrowseShops();
       allow create: if admin() && shopId.matches('^[a-f0-9-]{36}$')
         && validSettings(request.resource.data) && request.resource.data.version == 1
-        && request.resource.data.retentionDays == 0;
-      allow update: if (admin() || shopStaff(shopId)) && validSettings(request.resource.data)
+        && request.resource.data.retentionDays == 0 && !request.resource.data.get('archived',false);
+      allow update: if
+        (admin() || (shopStaff(shopId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived'])))
+        && validSettings(request.resource.data) && preservesArchivedShop()
         && request.resource.data.version == resource.data.version + 1 && request.resource.data.retentionDays == 0;
       match /orders/{orderId} {
         allow get: if signedIn() && (!exists(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId))

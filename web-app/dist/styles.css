@@ -546,3 +546,12 @@ a.service-row { color: var(--ink); text-decoration: none; }
 .history-link { margin-bottom: 14px; }
 .history-search { margin-bottom: 16px; }
 .history-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; }
+
+.home-shops { margin-block: 24px; }
+.shop-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 248px), 1fr)); }
+.shop-list-item { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.shop-list-details { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.shop-list-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
+.shop-list-actions .button { flex: 1 0 auto; }
+.shop-list-photo { display: block; width: 100%; max-height: 210px; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 14px; }
+.shop-photo { object-fit: cover; }

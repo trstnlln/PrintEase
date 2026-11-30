@@ -27,9 +27,9 @@ Build the demo in Android Studio with the `demoDebug` variant or run `./gradlew 
 ### Rehearse with more than one shop
 
 1. The Firebase project owner publishes the current [Firestore rules](../firebase/firestore.rules) to the default database. Check the existing orders index under **Indexes**. [Firebase setup](FIREBASE_SETUP.md)
-2. Have the staff member sign in once with a separate PrintEase account. Copy that account's UID from Firebase Authentication → Users. The PrintEase administrator uses **Account → Manage printing shops → Add a printing shop** to enter the name, address, hours, and staff UID.
+2. Have the staff member sign in once with a separate PrintEase account. Copy that account's UID from Firebase Authentication → Users. The PrintEase administrator uses **Account → Manage printing shops → Add a printing shop** to enter the name, address, hours, and staff UID. Add a shop photo and paste a Google Maps share link if available.
 3. That staff member signs in again on the shop PC and checks the shop name on the queue. In **Account**, confirm its rates and accepting status.
-4. On Android Chrome, choose the added shop in **Change print shop**. Check the destination on the request screen, send the sample, and confirm the request appears in that shop’s queue. Send another sample to Nano and compare the two queues. In **Orders**, switch to the shop the order was sent to when looking up its status.
+4. On Android Chrome, open **Home → Print shops** and select the added shop. Check the destination on the request screen, send the sample, and confirm the request appears in that shop’s queue. Send another sample to Nano and compare the two queues. In **Orders**, switch to the shop the order was sent to when looking up its status.
 
 The live website supports orders, file preview and printing, separate queues, in-order chat, pickup verification and recording counter payments for added shops. The native APK uses the original Nano workspace. Other services, background pickup alerts and automated PDF retention are available only in that original workspace.
 

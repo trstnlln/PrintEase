@@ -124,6 +124,80 @@ test('only the platform administrator can add shops and customers can choose a s
  assert.equal(document.querySelector('a[href="#service-new"]'),null);
 });
 
+test('customer Home lists shops with photos and Maps links and can switch shops directly', async t => {
+ const app=await setup(t);
+ await app.backend.login(false);
+ const id='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
+ const mapUrl='https://maps.app.goo.gl/ShopExample';
+ app.s.shopsAvailable=true;
+ app.backend.shops=async()=>[
+  {...app.s.settings,id,name:'Rehearsal Print Shop',media:{mapUrl,photoVersion:'test-photo'}},
+  {...app.s.settings,id:'archived',name:'Closed Print Shop',archived:true,acceptingOrders:false}
+ ];
+ app.backend.selectShop=async shopId=>{assert.equal(shopId,id); app.s.shopId=shopId;};
+ app.go('home');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ const section=()=>document.querySelector('.home-shops');
+ assert.match(section().textContent,/Nano Print Alangilan/);
+ assert.match(section().textContent,/Rehearsal Print Shop/);
+ assert.doesNotMatch(section().textContent,/Closed Print Shop/);
+ assert.equal(section().querySelector('img').getAttribute('src'),`/api/shop-media/${id}?v=test-photo`);
+ assert.equal(section().querySelector('a').href,mapUrl);
+ await app.onClick({target:section().querySelector(`[data-id="${id}"]`),preventDefault(){}});
+ assert.equal(app.s.shopId,id);
+ assert.equal(app.s.route,'home');
+});
+
+test('shop staff can edit their own profile and the platform admin can delete after confirmation',async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ const id='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
+ let shop={...app.s.settings,id,name:'Assigned Shop',version:1};
+ app.s.shopsAvailable=true;
+ app.s.shopId=id;
+ app.s.settings=shop;
+ app.s.shopArchiveAvailable=true;
+ app.backend.shops=async()=>[shop,{...shop,id:'other',name:'Other Shop'}];
+ app.backend.editShop=async(shopId,fields,version)=>{
+  assert.equal(shopId,id);
+  assert.equal(version,1);
+  shop={...shop,...fields,version:2};
+  app.s.settings=shop;
+ };
+ app.backend.saveShopMedia=async(shopId,form)=>{
+  assert.equal(shopId,id);
+  assert.equal(form.get('mapUrl'),'https://maps.app.goo.gl/EditedShop');
+  shop={...shop,media:{mapUrl:form.get('mapUrl')}};
+ };
+ app.go('shops');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.doesNotMatch(document.body.textContent,/Other Shop/);
+ assert.equal(document.querySelector('[data-action="delete-shop"]'),null);
+ assert.equal(document.querySelector('#add-shop-form'),null);
+ const click=selector=>app.onClick({target:document.querySelector(selector),preventDefault(){}});
+ await click('[data-action="edit-shop"]');
+ const form=document.getElementById('edit-shop-form');
+ form.elements.namedItem('name').value='Renamed Shop';
+ form.elements.namedItem('mapUrl').value='https://maps.app.goo.gl/EditedShop';
+ await app.onSubmit({target:form,preventDefault(){}});
+ assert.match(document.body.textContent,/Renamed Shop/);
+ app.s.session.manageShops=true;
+ let archived=false;
+ app.backend.archiveShop=async shopId=>{
+  assert.equal(shopId,id);
+  archived=true;
+  shop={...shop,archived:true,acceptingOrders:false};
+  app.s.settings=shop;
+ };
+ app.render();
+ await click(`[data-action="delete-shop"][data-id="${id}"]`);
+ assert.equal(archived,false);
+ assert.match(document.getElementById('modal-root').textContent,/Existing orders and files stay available/);
+ await click('[data-action="confirm"]');
+ assert.equal(archived,true);
+ assert.match(document.body.textContent,/Past shops/);
+});
+
 test('page selection updates the quote without replacing the focused field and rejects invalid ranges',async t=>{
  const app=await setup(t);await app.backend.login(false);app.s.draft.pdf={name:'Ten.pdf',pages:10,bytes:100};app.s.draft.options={...defaults(),pages:10};app.go('request');const input=document.getElementById('page-ranges');input.focus();input.value='1-3, 5';app.onInput({target:input});assert.equal(document.getElementById('summary-total').textContent,'₱8.00');assert.equal(document.getElementById('page-ranges'),input);input.value='11';app.onInput({target:input});assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.match(document.getElementById('range-help').textContent,/between 1 and 10/);
 });
@@ -473,7 +547,7 @@ test('Account distinguishes shop staff from the PrintEase admin and shows the ma
  app.s.shopsAvailable=true;
  app.render();
  assert.equal(profile().querySelector('.badge').textContent,'Shop Staff');
- assert.equal(profile().querySelector('[data-action="open-shops"]'),null);
+ assert.equal(profile().querySelector('[data-action="open-shops"]').textContent,'Your shop details');
  app.s.session.manageShops=true;
  app.render();
  assert.equal(profile().querySelector('.badge').textContent,'PrintEase Admin');

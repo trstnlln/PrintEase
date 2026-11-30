@@ -10,7 +10,7 @@ import { OrderHistory, historyView } from "./history.mjs";
 import { ServiceDesk, serviceView, inboxView, adminPriorities } from "./service-desk.mjs";
 import * as db from "./db.mjs";
 import { PreviewDialog } from "./preview-dialog.mjs";
-import { ShopDirectory, directoryView } from "./shop-directory.mjs";
+import { ShopDirectory, directoryView, homeShopList, listedShops } from "./shop-directory.mjs";
 import { handoutName, handoutOptions, printedSides, slideLayouts, slidesPerSide } from "./handout.mjs";
 import {pushState,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
 const FILE_PREPARATION_MS = 20_000;
@@ -146,7 +146,7 @@ class PrintEase {
     if (this.s.session?.admin && this.s.route === "request") this.s.route = "orders";
   }
   canOpenShops() {
-    return this.s.shopsAvailable && this.s.session && (this.s.session.manageShops || !this.s.session.admin);
+    return this.s.shopsAvailable && this.s.session;
   }
   go(route, id = "") {
     if (this.s.busy || (route === "shops" && !this.canOpenShops())) return;
@@ -171,6 +171,9 @@ class PrintEase {
     }
     const s = this.s;
     this.directory.sync(s, this.backend);
+    s.shopMedia = this.directory.rows.find(shop => shop.id === (s.shopId || ""))?.media;
+    const shopList = s.route === "home" && s.session && !s.session.admin && s.shopsAvailable
+      ? homeShopList(s, this.directory) : "";
     this.services.syncAccount(s, this.backend);
     this.services.sync(s, this.backend);
     this.history.watch(s, this.backend, this.baseOrders, () => {
@@ -189,7 +192,7 @@ class PrintEase {
     const oldThread = this.root.querySelector(".service-messages");
     const threadScroll = oldThread && oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop > 24 ? oldThread.scrollTop : null;
     const servicesWereOpen = this.root.querySelector(".shop-services[open]") !== null;
-    this.root.innerHTML = s.session ? shell(s, s.route === "shops" && this.canOpenShops() ? directoryView(s, this.directory) : isService ? serviceView(s, this.services, collectionCard) : s.route === "history" ? historyView(s, this.history) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s, collectionCard) : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services))) : authView(s);
+    this.root.innerHTML = s.session ? shell(s, s.route === "shops" && this.canOpenShops() ? directoryView(s, this.directory) : isService ? serviceView(s, this.services, collectionCard) : s.route === "history" ? historyView(s, this.history) : s.route === "request" ? requestView(s) : s.route === "detail" ? detailView(s, collectionCard) : s.route === "account" ? accountView(s) : s.route === "settings" && s.session.admin ? settingsView(s) : dashboard(s, inboxView(s, this.services) + adminPriorities(s, this.services), shopList)) : authView(s);
     const thread = this.root.querySelector(".service-messages");
     if (thread) thread.scrollTop = threadScroll ?? thread.scrollHeight;
     const services = this.root.querySelector(".shop-services");
@@ -250,6 +253,32 @@ class PrintEase {
       case "reload-shops":
         if (this.canOpenShops() && !this.directory.loading) return this.directory.load();
         return;
+      case "edit-shop": {
+        if (this.s.route !== "shops" || !this.s.session?.admin) return;
+        const shop = listedShops(this.s, this.directory).find(row => row.id === node.dataset.id);
+        if (!shop || shop.archived) return;
+        this.directory.startEditing(shop);
+        this.render();
+        document.querySelector("#edit-shop-form h2")?.focus();
+        return;
+      }
+      case "cancel-shop-edit":
+        this.directory.editor = null;
+        return this.render();
+      case "choose-shop-photo":
+        document.getElementById(node.dataset.input)?.click();
+        return;
+      case "delete-shop": {
+        if (this.s.route !== "shops" || !this.s.session?.manageShops || !this.s.shopArchiveAvailable) return;
+        const shop = listedShops(this.s, this.directory).find(row => row.id === node.dataset.id);
+        if (!shop || shop.archived) return;
+        this.confirm(`Delete ${shop.name}?`, "This shop will be removed from Home and stop receiving new print requests. Existing orders and files stay available.", "Delete shop", async () => {
+          await this.backend.archiveShop(shop.id);
+          await this.directory.load();
+          this.toast("Printing shop deleted.");
+        });
+        return;
+      }
       case "select-shop": {
         if (!this.canOpenShops() || this.s.session.admin) return;
         const selected = await this.action(async () => {
@@ -542,8 +571,8 @@ class PrintEase {
   }
   onInput(event) {
     const target = event.target;
-    if (target?.dataset?.shopField) {
-      this.directory.form[target.dataset.shopField] = target.value;
+    if (target?.dataset?.shopField || target?.hasAttribute?.("data-shop-photo")) {
+      this.directory.readField(target);
       return;
     }
     if (!target || target.disabled) return;
@@ -730,13 +759,18 @@ class PrintEase {
 
   async onSubmit(event) {
     const serviceForm = event.target;
-    if (serviceForm.id === "add-shop-form") {
+    if (["add-shop-form", "edit-shop-form"].includes(serviceForm.id)) {
       event.preventDefault();
-      if (!this.canOpenShops() || !this.s.session.manageShops) return;
+      const adding = serviceForm.id === "add-shop-form";
+      if (!this.canOpenShops() || !this.s.session.admin || (adding && !this.s.session.manageShops)) return;
       for (const input of serviceForm.querySelectorAll("[data-shop-field]")) {
-        this.directory.form[input.dataset.shopField] = input.value;
+        this.directory.readField(input);
       }
-      return this.action(async () => { await this.directory.add(); this.toast("Printing shop added."); });
+      return this.action(async () => {
+        if (adding) await this.directory.add();
+        else await this.directory.save();
+        this.toast(adding ? "Printing shop added." : "Shop details saved.");
+      });
     }
     if (serviceForm.id === "history-search") {
       event.preventDefault();

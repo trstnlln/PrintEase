@@ -117,6 +117,9 @@ test('the platform alone manages shop assignments and staff access stays inside 
  await assertFails(setDoc(assignment(owner),{shopId:shopB}));
  await assertFails(getDoc(assignment(customer)));
  await assertSucceeds(getDoc(assignment(staff)));
+ await assertFails(getDoc(b(staff)));
+ await assertFails(getDoc(doc(staff,'shopSettings/current')));
+ await assertFails(updateDoc(a(staff),{version:2,archived:true,acceptingOrders:false}));
  await assertFails(updateDoc(b(staff),{version:2,acceptingOrders:false}));
  await assertSucceeds(updateDoc(a(staff),{version:2,acceptingOrders:false}));
  const id='scope-test-order', target=doc(customer,'shops',shopA,'orders',id),hash='b'.repeat(64);
@@ -129,6 +132,15 @@ test('the platform alone manages shop assignments and staff access stays inside 
  await assertSucceeds(getDoc(doc(staff,'shops',shopA,'orders',id)));
  await assertFails(getDoc(doc(owner,'shops',shopA,'orders',id)));
  await assertFails(updateDoc(doc(staff,'shops',shopA,'orders',id),{status:'Completed'}));
+ await assertSucceeds(updateDoc(a(staff),{name:'Edited by own shop staff',version:4}));
+ await assertSucceeds(updateDoc(a(owner),{version:5,archived:true,acceptingOrders:false}));
+ await assertFails(updateDoc(a(staff),{version:6,acceptingOrders:true}));
+ await assertFails(updateDoc(a(owner),{version:6,archived:false,acceptingOrders:true}));
+ await assertFails(setDoc(doc(customer,'shops',shopA,'orders','new'),{
+  ...request,storagePath:request.storagePath.replace('/'+id+'/','/new/')
+ }));
+ await assertSucceeds(getDoc(target));
+ await assertSucceeds(getDoc(doc(staff,'shops',shopA,'orders',id)));
 });
 test('page selections are priced by selected pages; overlapping or forged ranges are rejected',async()=>{
  const db=student().firestore(),base=order('ranges');
