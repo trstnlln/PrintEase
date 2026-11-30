@@ -1,7 +1,7 @@
 const { test, before, after } = require('node:test');
 const fs = require('node:fs');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
-const { doc, setDoc, getDoc, updateDoc, runTransaction } = require('firebase/firestore');
+const { doc, setDoc, getDoc, updateDoc, deleteDoc, runTransaction } = require('firebase/firestore');
 const { ref, uploadBytes, getBytes, deleteObject } = require('firebase/storage');
 let env;
 before(async () => {
@@ -122,6 +122,7 @@ test('registered Nano staff can access the existing queue and cannot manage the 
  await assertFails(setDoc(doc(staff,'shopSettings/current'),{...settings(),archived:true,acceptingOrders:false}));
 });
 test('the platform alone manages shop assignments and staff access stays inside one shop', async () => {
+ const { collection, getDocs, query, serverTimestamp, where, writeBatch } = require('firebase/firestore');
  const shopA='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa',shopB='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
  const owner=admin().firestore(),customer=env.authenticatedContext('scope-customer').firestore();
  const staff=env.authenticatedContext('scope-staff').firestore();
@@ -132,7 +133,7 @@ test('the platform alone manages shop assignments and staff access stays inside 
  await assertSucceeds(setDoc(b(owner),settings()));
  await assertFails(setDoc(assignment(staff),{shopId:shopA}));
  await assertSucceeds(setDoc(assignment(owner),{shopId:shopA}));
- await assertFails(setDoc(assignment(owner),{shopId:shopB}));
+ await assertFails(setDoc(assignment(staff),{shopId:shopB}));
  await assertFails(getDoc(assignment(customer)));
  await assertSucceeds(getDoc(assignment(staff)));
  await assertFails(getDoc(b(staff)));
@@ -159,6 +160,32 @@ test('the platform alone manages shop assignments and staff access stays inside 
  }));
  await assertSucceeds(getDoc(target));
  await assertSucceeds(getDoc(doc(staff,'shops',shopA,'orders',id)));
+ await assertSucceeds(getDocs(query(collection(owner,'shopStaff'),where('shopId','==',shopA))));
+ await assertFails(getDocs(query(collection(staff,'shopStaff'),where('shopId','==',shopA))));
+ const activity=db=>doc(db,'shops',shopA,'threadActivity','orders--'+id);
+ const info={kind:'orders',id,ownerId:'scope-customer'};
+ function message(db, senderId, senderRole, field) {
+   const batch=writeBatch(db),messageId='message-'+senderRole;
+   batch.set(doc(db,'shops',shopA,'orders',id,'messages',messageId),
+    {senderId,senderRole,text:'Pickup update',createdAt:serverTimestamp()});
+   batch.set(activity(db),{...info,messageId,[field]:serverTimestamp()},{merge:true});
+   return batch.commit();
+ }
+ await assertFails(setDoc(activity(staff),{...info,messageId:'missing',shopAt:serverTimestamp()}));
+ await assertSucceeds(message(staff,'scope-staff','Shop','shopAt'));
+ await assertSucceeds(message(customer,'scope-customer','Customer','customerAt'));
+ await assertFails(updateDoc(activity(customer),{shopAt:serverTimestamp()}));
+ await assertFails(getDoc(activity(owner)));
+ await assertFails(getDoc(activity(student().firestore())));
+ await assertSucceeds(getDocs(query(collection(customer,'shops',shopA,'threadActivity'),where('ownerId','==','scope-customer'))));
+ await assertFails(getDocs(collection(customer,'shops',shopA,'threadActivity')));
+ await assertSucceeds(updateDoc(assignment(owner),{shopId:shopB,name:'Transferred'}));
+ await assertFails(getDoc(doc(staff,'shops',shopA,'orders',id)));
+ await assertFails(getDoc(activity(staff)));
+ await assertSucceeds(getDoc(b(staff)));
+ await assertFails(updateDoc(assignment(owner),{shopId:shopA}));
+ await assertSucceeds(deleteDoc(assignment(owner)));
+ await assertFails(updateDoc(b(staff),{version:2,acceptingOrders:false}));
 });
 test('page selections are priced by selected pages; overlapping or forged ranges are rejected',async()=>{
  const db=student().firestore(),base=order('ranges');

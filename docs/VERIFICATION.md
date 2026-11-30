@@ -6,7 +6,7 @@ Use the Android phone for the customer and the shop PC for staff. Both can open 
 
 ### Before the rehearsal
 
-- Use separate customer and staff accounts. In Firebase, confirm that the staff UID has an administrator grant in the default Firestore database. Check the deployed Firestore rules against the repository, and confirm the orders index has finished building. Sign in again after updating roles or rules. [Firebase setup](FIREBASE_SETUP.md) · [Firestore rules](../firebase/firestore.rules)
+- Use separate customer, Shop Staff, and PrintEase Admin accounts. Confirm the staff UID is assigned to its shop and check that the deployed Firestore rules and orders index are current. Reload PrintEase after publishing rules. [Firebase setup](FIREBASE_SETUP.md) · [Firestore rules](../firebase/firestore.rules)
 - If the presentation requires the native APK for the live customer side, build and install `liveDebug` with the project's Android `google-services.json` and the signing fingerprints of the machine building it. Test Google sign-in on that phone. [Google sign-in setup](GOOGLE_SIGN_IN.md)
 - Save a small two-page sample PDF on the phone. Use a document with visible page numbers and no personal information. Confirm both devices have internet and the PC can open its print dialog with the intended printer or **Save as PDF**.
 
@@ -28,8 +28,10 @@ Build the demo in Android Studio with the `demoDebug` variant or run `./gradlew 
 
 1. The Firebase project owner publishes the current [Firestore rules](../firebase/firestore.rules) to the default database. Check the existing orders index under **Indexes**. [Firebase setup](FIREBASE_SETUP.md)
 2. Have the staff member sign in once with a separate PrintEase account. Copy that account's UID from Firebase Authentication → Users. The PrintEase administrator uses **Account → Manage printing shops → Add a printing shop** to enter the name, address, hours, and staff UID. Add a shop photo and paste a Google Maps share link if available.
-3. That staff member signs in again on the shop PC and checks the shop name on the queue. In **Account**, confirm its rates and accepting status.
-4. On Android Chrome, open **Home → Print shops** and select the added shop. Check the destination on the request screen, send the sample, and confirm the request appears in that shop’s queue. Send another sample to Nano and compare the two queues. In **Orders**, switch to the shop the order was sent to when looking up its status.
+3. The staff member signs in on the shop PC and checks the shop name in Queue. Review rates and accepting status. Sign in separately as the PrintEase Admin and check that both Nano and the added shop appear in **Home** and **Manage printing shops**.
+4. On Android Chrome, select the added shop under **Home → Print shops**. Check the destination on the request screen and submit the sample. Send another to Nano. Verify both requests in **Orders**, then filter by shop and open each one.
+5. Send a message and quote from the shop PC. Check the unread badges in Orders on Android. Approve the quote, set a pickup estimate on the PC, and verify the displayed time. Mark the request ready and confirm the customer sees the updated status.
+6. Transfer a test staff account from one shop to another and verify it can access the new queue only. Remove the assignment and verify it has customer access. Keep your presentation staff account assigned for the demo.
 
 The live website supports orders, file preview and printing, separate queues, in-order chat, pickup verification and recording counter payments for added shops. The native APK uses the original Nano workspace. Other services, background pickup alerts and automated PDF retention are available only in that original workspace.
 

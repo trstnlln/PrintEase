@@ -1,6 +1,8 @@
 import { defaultShop, errorMessage, escapeHtml as e, validateShop } from "./model.mjs";
 import { googleMapsUrl, SHOP_PHOTO_MB, shopMediaForm, shopPhotoUrl } from "./shop-media.mjs";
-import { icon, shopCard } from "./view.mjs";
+import { icon } from "./ui.mjs";
+import { shopCard } from "./shop-card.mjs";
+import { staffManagementView } from "./staff-management.mjs";
 
 const fields = [
   ["name", "Shop name", 100],
@@ -29,7 +31,8 @@ export class ShopDirectory {
       this.loading = false;
       this.error = null;
     }
-    const route = uid && state.online && ["home", "account", "shops", "detail"].includes(state.route) ? state.route : null;
+    const route = uid && state.online && ["home", "account", "shops", "detail", "orders"].includes(state.route)
+      ? state.route : null;
     const refresh = route && route !== this.route;
     this.route = route;
     if (refresh && !this.loading) this.load();
@@ -156,19 +159,23 @@ function shopTile(state, shop, disabled) {
     <div class="shop-list-actions">
       ${mapUrl ? `<a class="button outline" href="${e(mapUrl)}" target="_blank" rel="noopener noreferrer">${icon("location")} View map</a>` : ""}
       ${canEdit && !shop.archived ? `<button class="button outline" data-action="edit-shop" data-id="${e(shop.id)}" ${disabled}>Edit details</button>` : ""}
-      ${state.session.manageShops && (shop.id || state.nanoStaffAvailable) && !shop.archived
-        ? `<button class="button outline" data-action="add-shop-staff" data-id="${e(shop.id)}" ${disabled}>Add staff</button>` : ""}
+      ${state.session.manageShops && (shop.id || state.nanoStaffAvailable) && (!shop.archived || state.staffManagementAvailable)
+        ? `<button class="button outline" data-action="${state.staffManagementAvailable ? "manage-staff" : "add-shop-staff"}"
+          data-id="${e(shop.id)}" ${disabled}>${state.staffManagementAvailable ? "Manage staff" : "Add staff"}</button>` : ""}
       ${state.session.manageShops && state.shopArchiveAvailable && !shop.archived ? `<button class="button outline" data-action="delete-shop" data-id="${e(shop.id)}" ${disabled}>Delete shop</button>` : ""}
       ${selectShopAction(state, shop, disabled)}
     </div>
   </article>`;
 }
 
-export function homeShopList(state, directory) {
+export function homeShopList(state, directory, inbox) {
   const disabled = state.busy || !state.online ? "disabled" : "";
   const shops = listedShops(state, directory).filter(shop => !shop.archived);
-  const cards = shops.map(shop => shopCard({ settings: shop, shopId: shop.id, shopMedia: shop.media },
-    false, true, selectShopAction(state, shop, disabled)));
+  const cards = shops.map(shop => {
+    const queue = inbox?.scopes.get(shop.id)?.queue ?? (shop.id === (state.shopId || "") ? state.queueStatus : null);
+    return shopCard({ settings: shop, shopId: shop.id, shopMedia: shop.media },
+      false, true, selectShopAction(state, shop, disabled), state.session.admin ? undefined : queue);
+  });
   return `<section class="stack home-shops" aria-labelledby="home-shops-title">
     <h2 id="home-shops-title">Print shops</h2>
     ${directoryStatus(directory, disabled)}
@@ -202,7 +209,7 @@ function shopForm(model, disabled, edit = false) {
   </form>`;
 }
 
-export function directoryView(state, directory) {
+export function directoryView(state, directory, staff) {
   const manager = state.session.manageShops;
   const stores = listedShops(state, directory);
   const active = stores.filter(shop => !shop.archived);
@@ -213,6 +220,7 @@ export function directoryView(state, directory) {
     <p class="muted">${state.session.admin ? "Manage shop details shown to customers." : "Choose where to send your files and pick up your prints."}</p></div></div>
     <div class="stack">
       ${directoryStatus(directory, disabled)}
+      ${staff ? staffManagementView(state, staff, active) : ""}
       ${directory.editor ? shopForm(directory.editor, disabled, true) : ""}
       ${active.length ? `<div class="grid shop-list">${renderShops(active)}</div>` : ""}
       ${archived.length ? `<section class="stack"><h2>Past shops</h2><div class="grid shop-list">${renderShops(archived)}</div></section>` : ""}

@@ -149,7 +149,10 @@ service cloud.firestore {
     }
     // A permitted read of this fixed path lets clients detect the published rule version.
     match /capabilities/{capability} {
-      allow get: if signedIn() && capability in ['print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2','pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1'];
+      allow get: if signedIn() && capability in [
+        'print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2',
+        'pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1','staff-management-v1','shop-alerts-v1'
+      ];
     }
     function validOrder(d,orderId) {
       // All required fields are accessed below; a missing field rejects the write.
@@ -583,9 +586,16 @@ service cloud.firestore {
     }
     match /shopStaff/{uid} {
       allow get: if signedIn() && (uid == request.auth.uid || admin());
-      allow create: if admin() && request.resource.data.keys().hasOnly(['shopId'])
-        && request.resource.data.shopId is string
-        && existsAfter(/databases/$(database)/documents/shops/$(request.resource.data.shopId));
+      allow list: if admin();
+      function validAssignment(d) {
+        let shop = /databases/$(database)/documents/shops/$(d.shopId);
+        let nano = /databases/$(database)/documents/shopSettings/current;
+        return d.keys().hasOnly(['shopId','name']) && d.shopId is string
+          && d.get('name','') is string && d.get('name','').size() <= 100
+          && existsAfter(shop) && !getAfter(shop).data.get('archived',false)
+          && (d.shopId != 'nano' || !existsAfter(nano) || !getAfter(nano).data.get('archived',false));
+      }
+      allow create, update: if admin() && validAssignment(request.resource.data);
       allow delete: if admin();
     }
     match /shops/{shopId} {
@@ -645,6 +655,29 @@ service cloud.firestore {
               && request.resource.data.paidAt == request.time && request.resource.data.staffId == request.auth.uid
               && request.resource.data.amount is int && request.resource.data.amount > 0 && request.resource.data.amount <= 200000000);
         }
+      }
+      match /threadActivity/{key} {
+        function staff() { return shopStaff(shopId); }
+        function validActivity(d) {
+          let order = get(/databases/$(database)/documents/shops/$(shopId)/orders/$(d.id)).data;
+          return signedIn() && d.keys().hasOnly(['kind','id','ownerId','messageId','shopAt','customerAt'])
+            && d.kind == 'orders' && key == 'orders--' + d.id
+            && order.ownerId == d.ownerId && (staff() || d.ownerId == request.auth.uid);
+        }
+        function hasNewMessage(d) {
+          let message = getAfter(/databases/$(database)/documents/shops/$(shopId)/orders/$(d.id)/messages/$(d.messageId)).data;
+          return message.senderId == request.auth.uid && message.createdAt == request.time;
+        }
+        function validTimestamp(d, keys) {
+          return hasNewMessage(d) && (staff()
+            ? keys.hasOnly(['shopAt','messageId']) && d.shopAt == request.time
+            : keys.hasOnly(['customerAt','messageId']) && d.customerAt == request.time);
+        }
+        allow read: if signedIn() && (staff() || resource.data.ownerId == request.auth.uid);
+        allow create: if validActivity(request.resource.data)
+          && validTimestamp(request.resource.data, request.resource.data.keys().toSet().difference(['kind','id','ownerId'].toSet()));
+        allow update: if validActivity(request.resource.data)
+          && validTimestamp(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
       }
       match /counters/{day} {
         function validCounter(d) {

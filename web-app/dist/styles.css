@@ -576,3 +576,109 @@ a.service-row { color: var(--ink); text-decoration: none; }
 .home-shops .shop-details { overflow-wrap: anywhere; }
 .home-shops .shop-actions .badge { justify-self: start; }
 .home-shops .shop-actions .ghost { justify-self: start; }
+
+.directory-shortcut {
+  display: grid;
+  gap: .35rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.directory-shortcut:hover { box-shadow: 0 0 0 1px var(--green); }
+.account-role { align-self: start; }
+.admin-directory-panel { align-content: start; }
+.admin-directory-panel .button { justify-self: start; }
+
+.nav-item, .bottom-nav a { position: relative; }
+.nav-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.25rem;
+  min-height: 1.25rem;
+  padding-inline: .25rem;
+  border-radius: 1rem;
+  background: var(--active-surface);
+  color: var(--ink);
+  font-size: .7rem;
+  font-weight: 800;
+}
+
+.nav-item .nav-count { margin-inline-start: auto; }
+
+.orders-page-title {
+  align-items: flex-start;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.orders-update-count, .order-update {
+  background: var(--active-surface);
+  color: var(--ink);
+}
+
+.inbox-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: .875rem 1.25rem;
+  margin-block: 1.25rem;
+}
+
+.inbox-toolbar .filters { grid-column: 1 / -1; flex-wrap: wrap; }
+.inbox-toolbar .filter { min-height: 44px; }
+.inbox-toolbar input[type="search"] { min-height: 48px; }
+.inbox-orders .order-card { text-align: start; }
+.order-shop-name {
+  display: block;
+  color: var(--green);
+  font-size: .8rem;
+  font-weight: 750;
+  margin-bottom: .25rem;
+  overflow-wrap: anywhere;
+}
+
+.order-pickup { display: block; margin-top: .4rem; }
+.order-card-alerts { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .65rem; }
+.order-card-alerts .badge { white-space: normal; }
+
+.shop-queue-summary {
+  display: grid;
+  gap: .25rem;
+  margin-block: .8rem;
+  padding: .65rem .8rem;
+  border-radius: .75rem;
+  background: var(--soft);
+}
+.shop-queue-summary strong { color: var(--ink); font-size: .9rem; }
+
+.staff-panel .button { min-height: 44px; }
+.staff-panel > .button { justify-self: start; }
+.staff-list { margin: 0; padding: 0; list-style: none; }
+.staff-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(16rem, 1.5fr) auto;
+  align-items: end;
+  gap: .75rem;
+  padding-block: 1rem;
+  border-top: 1px solid var(--line);
+}
+.staff-identity { align-self: center; display: grid; gap: .3rem; overflow-wrap: anywhere; }
+.staff-transfer { display: flex; align-items: end; gap: .5rem; }
+.staff-transfer label { flex: 1; min-width: 0; }
+
+@media (max-width: 760px) {
+  .bottom-nav .nav-count {
+    position: absolute;
+    top: .15rem;
+    left: calc(50% + .9rem);
+  }
+  .admin-directory-panel .button { justify-self: stretch; }
+  .staff-row { grid-template-columns: 1fr; align-items: stretch; }
+}
+
+@media (max-width: 520px) {
+  .inbox-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .inbox-orders .inbox-order-card { row-gap: .55rem; }
+}
+
+.inbox-history { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; padding-top: .75rem; }
+.hero .hero-shop { color: inherit; font-size: .875rem; }

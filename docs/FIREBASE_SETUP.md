@@ -56,7 +56,9 @@ The current rules enable **Account → Manage printing shops** in the live websi
 
 PrintEase admins can add shops, edit their details and delete them from the active list. Shop staff can edit their assigned shop using **Account → Your shop details → Edit details**. Deleting a shop pauses new requests and keeps previous orders available under **Past shops**. Publish the current rules to enable deletion and restrict shop access for staff.
 
-After publishing the current rules, open **Account → Manage printing shops** as a PrintEase admin to register Nano as `shops/nano`. Use **Add staff** on a shop's card with the staff member's Firebase UID. Repeat for each staff member. Each account gets its own `shopStaff/<uid>` assignment and opens the same shop queue when they sign in.
+After publishing the current rules, open **Account → Manage printing shops** as a PrintEase admin to register Nano as `shops/nano`. Open **Manage staff** on a shop's card and choose **Add staff**. Enter the staff member's Firebase UID and optional name. Repeat for each staff member. Each account gets its own `shopStaff/<uid>` assignment and opens the assigned shop's queue.
+
+Use **Transfer** to move a staff account to another active shop or **Remove access** to revoke its assignment. Firestore changes the assignment in one transaction and applies the new permissions immediately. Signed-in staff switch workspaces when the app receives the updated assignment. Orders stay in the shops where customers submitted them. Previous orders at deleted shops remain accessible to their customers.
 
 The orders list needs this collection-scope composite index on `orders`:
 
@@ -65,7 +67,9 @@ The orders list needs this collection-scope composite index on `orders`:
 | ownerId | Ascending |
 | createdAt | Descending |
 
-Deploying `firestore:indexes` creates the index from the repository. If using the console, add it under Indexes → Composite and wait until it finishes building.
+Deploying `firestore:indexes` creates the index from the repository. If using the console, add it under Indexes → Manual and wait until it finishes building. The same index serves the Nano queue and the subcollections of added shops.
+
+The web **Orders** page reads the signed-in customer's orders across shops. Firestore stores recent message activity under each shop and each user's acknowledgment in a private `threadReads` subcollection. Customers see new messages, pending quotes, and ready-for-pickup updates in Orders. Background pickup alerts are available for Nano Print Alangilan.
 
 Rules enforce student ownership, quote validation, document path/hash binding, immutable submitted details, allowed status transitions and atomic queue numbers. Clients cannot grant themselves an administrator role. The current rules also enable administrator pickup estimates and contact settings, private per-user web push subscriptions and administrator delivery receipts. They also enforce quoted-price approval, same-order corrections, requested add-ons and the eligibility check for completed PDF cleanup. Republish them when updating to the pickup experience version.
 

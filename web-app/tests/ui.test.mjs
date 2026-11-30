@@ -593,13 +593,78 @@ test('Account distinguishes shop staff from the PrintEase admin and shows the ma
  assert.equal(profile().querySelector('.badge').textContent,'Shop Staff');
  assert.equal(profile().querySelector('[data-action="open-shops"]').textContent,'Your shop details');
  app.s.session.manageShops=true;
+ app.s.settings={...app.s.settings,name:'Gigaprint Alangilan Batangas'};
  app.render();
  assert.equal(profile().querySelector('.badge').textContent,'PrintEase Admin');
- assert.equal(profile().querySelector('[data-action="open-shops"]').textContent,'Manage printing shops');
+ assert.equal(document.querySelector('.admin-directory-panel [data-action="open-shops"]').textContent,'Manage printing shops');
+ assert.equal(document.querySelector('.sidebar .directory-shortcut').getAttribute('href'),'#shops');
+ assert.doesNotMatch(document.querySelector('.account-grid').textContent,/Gigaprint/);
+ assert.doesNotMatch(document.querySelector('.sidebar').textContent,/Gigaprint/);
  app.s.shopsAvailable=false;
  app.render();
  assert.equal(profile().querySelector('.badge').textContent,'PrintEase Admin');
  assert.equal(profile().querySelector('[data-action="open-shops"]'),null);
+});
+test('PrintEase admin can transfer and remove staff from the shop directory', async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ const id='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ app.s.session.manageShops=true;
+ Object.assign(app.s,{shopsAvailable:true,nanoStaffAvailable:true,staffManagementAvailable:true});
+ app.backend.shops=async()=>[{...app.s.settings,id,name:'Gigaprint'}];
+ app.backend.staffForShop=async shopId=>shopId===''?[{uid:'staff-123',name:'Jamie'}]:[];
+ const changes=[];
+ app.backend.changeStaffShop=async (...args)=>{changes.push(args);};
+ app.go('shops');
+ const click=selector=>app.onClick({target:document.querySelector(selector),preventDefault(){}});
+ await click('[data-action="manage-staff"][data-id=""]');
+ assert.match(document.querySelector('.staff-panel').textContent,/Jamie/);
+ const form=document.querySelector('.staff-transfer');
+ form.elements.namedItem('destination').value=id;
+ await app.onSubmit({target:form,preventDefault(){}});
+ assert.match(document.querySelector('dialog').textContent,/Nano Print Alangilan to Gigaprint/);
+ await click('[data-action="confirm"]');
+ await click('[data-action="remove-staff"]');
+ await click('[data-action="confirm"]');
+ assert.deepEqual(changes,[['staff-123','',id],['staff-123','']]);
+});
+test('the mobile Orders view filters shops without changing the active order destination',async t=>{
+ const app=await setup(t);
+ await app.backend.login(false);
+ const shopId='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ const order=app.s.orders[0];
+ Object.assign(app.s,{mode:'live',shopsAvailable:true,shopId:''});
+ app.pickup.sync=()=>{};
+ app.inbox.sync=()=>{};
+ app.inbox.acknowledge=()=>{};
+ app.inbox.names=new Map([['','Nano Print Alangilan'],[shopId,'Gigaprint']]);
+ app.inbox.uid=app.s.session.uid;
+ app.inbox.scopes.set(shopId,{
+  orders:[{...order,fileName:'Slides at Gigaprint.pdf',status:'Ready for Pickup'}],
+  activity:new Map([[order.id,Date.now()]]),
+  stop(){}
+ });
+ app.backend.selectShop=async id=>{
+  assert.equal(id,shopId);
+  Object.assign(app.s,{shopId,orders:app.inbox.scopes.get(shopId).orders});
+ };
+ window.happyDOM.setViewport({width:390,height:844});
+ app.go('orders');
+ const cards=()=>[...document.querySelectorAll('.inbox-order-card')];
+ assert.ok(cards().some(card=>card.dataset.shopId===''));
+ assert.ok(cards().some(card=>card.dataset.shopId===shopId));
+ assert.match(document.querySelector('.bottom-nav .nav-count').textContent,/1/);
+ const select=document.querySelector('#order-shop-filter');
+ select.focus();
+ select.value=shopId;
+ app.onInput({target:select,type:'change'});
+ assert.equal(document.activeElement.id,'order-shop-filter');
+ assert.equal(app.s.shopId,'');
+ assert.equal(cards().length,1);
+ assert.match(cards()[0].textContent,/New message/);
+ await app.onClick({target:cards()[0],preventDefault(){}});
+ assert.equal(app.s.shopId,shopId);
+ assert.equal(app.s.route,'detail');
 });
 test('the top picker accepts a batch and keeps print settings close to each file',async t=>{
  const app=await setup(t);await app.backend.login(false);app.go('request');

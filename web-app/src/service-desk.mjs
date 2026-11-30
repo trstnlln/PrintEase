@@ -1,5 +1,6 @@
 import { shopPath } from "./shop-scope.mjs";
-import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter, where } from "firebase/firestore";
+import { millis, saveRead, scopedKey, threadKey, watchActivity, watchReads, writeActivity } from "./order-activity.mjs";
+import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, startAfter, where } from "firebase/firestore";
 import * as demo from "./db.mjs";
 import { escapeHtml as e, MAX_FILE_MB, pesos } from "./model.mjs";
 
@@ -61,10 +62,13 @@ export class ServiceDesk {
 
   syncAccount(state, backend) {
     const session = state.session;
-    const key = session ? [state.mode, state.shopId, session.uid, session.admin, state.online].join("/") : "";
+    const key = session
+      ? [state.mode, state.shopId, session.uid, session.admin, state.online, !!state.shopAlertsAvailable].join("/")
+      : "";
     if (this.accountKey === key) return;
     this.stopAccount?.();
     this.accountKey = key;
+    this.scopedAlerts = !!state.shopId && !!state.shopAlertsAvailable;
     this.enhanced = state.mode === "demo";
     if (session && state.mode !== "demo" && !state.online) {
       try { this.enhanced = localStorage.getItem("service-desk-v2") === "on"; } catch { /* Storage may be unavailable. */ }
@@ -74,7 +78,7 @@ export class ServiceDesk {
     this.reads = new Map();
     const stops = [];
     this.stopAccount = () => stops.forEach(stop => stop());
-    if (!session || state.shopId) return;
+    if (!session || !backend?.db && state.mode !== "demo" || state.shopId && !this.scopedAlerts) return;
     const apply = fn => value => {
       if (key !== this.accountKey) return;
       fn(value);
@@ -90,45 +94,52 @@ export class ServiceDesk {
       this.reloadActivity();
       return;
     }
-    getDocFromServer(doc(backend.db, "capabilities", "service-desk-v2")).then(apply(() => {
-      this.enhanced = true;
-      try { localStorage.setItem("service-desk-v2", "on"); } catch { /* UI stays active without persistence. */ }
-      if (session.admin) {
+    const watch = apply(() => {
+      this.enhanced = !state.shopId;
+      if (this.enhanced) {
+        try { localStorage.setItem("service-desk-v2", "on"); } catch { /* UI stays active without persistence. */ }
+      }
+      if (session.admin && this.enhanced) {
         const priorities = query(collection(backend.db, "serviceRequests"), where("status", "in", ["Submitted","Declined","Ready for pickup"]), limit(100));
         stops.push(onSnapshot(priorities, apply(snap => { this.priorityRows = snap.docs.map(record).sort(newest); }), () => {}));
       }
-      const activity = collection(backend.db, "threadActivity");
-      stops.push(onSnapshot(session.admin ? activity : query(activity, where("ownerId", "==", session.uid)), apply(snap => {
-        this.activity = snap.docs.map(record);
+      stops.push(watchActivity(backend.db, state.shopId, session, apply(rows => {
+        this.activity = rows;
         this.markRead();
       }), () => {}));
-      stops.push(onSnapshot(collection(backend.db, "users", session.uid, "threadReads"), apply(snap => {
-        for (const item of snap.docs.map(record)) {
+      stops.push(watchReads(backend.db, session.uid, apply(rows => {
+        for (const item of rows) {
           const saved = millis(item.seenAt);
           if (saved > (this.reads.get(item.id) || 0)) this.reads.set(item.id, saved);
         }
       }), () => {}));
-    }), () => {});
+    });
+    if (this.scopedAlerts) Promise.resolve().then(watch);
+    else getDocFromServer(doc(backend.db, "capabilities", "service-desk-v2")).then(watch, () => {});
   }
 
   get unread() {
     const field = this.session?.admin ? "customerAt" : "shopAt";
-    return (this.activity || []).filter(row => millis(row[field]) > (this.reads.get(threadKey(row.kind, row.id)) || 0))
+    return (this.activity || []).filter(row => millis(row[field]) > (this.reads.get(this.readKey(row.kind, row.id)) || 0))
       .sort((a,b) => millis(b[field]) - millis(a[field]));
   }
 
+  readKey(kind, id) {
+    return scopedKey(this.shopId, threadKey(kind, id));
+  }
+
   markRead() {
-    if (!this.enhanced || !this.id || !this.threadVerified || document.visibilityState === "hidden") return;
+    if (!(this.enhanced || this.scopedAlerts) || !this.id || !this.threadVerified || document.visibilityState === "hidden") return;
     const unread = this.unread.find(item => item.kind === this.kind && item.id === this.id);
     if (!unread) return;
     const seen = millis(unread[this.session.admin ? "customerAt" : "shopAt"]);
-    const id = threadKey(unread.kind, unread.id);
+    const id = this.readKey(unread.kind, unread.id);
     const previous = this.reads.get(id) || 0;
     this.reads.set(id, seen);
     const uid = this.session.uid;
     const save = this.local
       ? demo.put("settings", { id: "seen/" + uid + "/" + id, seenBy: uid, threadKey: id, seenAt: Date.now() })
-      : setDoc(doc(this.backend.db, "users", uid, "threadReads", id), { seenAt: serverTimestamp() });
+      : saveRead(this.backend.db, uid, id);
     save.catch(() => {
       if (this.session?.uid === uid && this.reads.get(id) === seen) this.reads.set(id, previous);
     });
@@ -408,10 +419,8 @@ export class ServiceDesk {
     }
   }
 
-  activityUpdate(tx, kind, id, ownerId, field) {
-    tx.set(doc(this.backend.db, "threadActivity", threadKey(kind, id)), {
-      kind, id, ownerId, [field]: serverTimestamp()
-    }, { merge: true });
+  activityUpdate(tx, kind, id, ownerId, field, messageId) {
+    writeActivity(tx, this.backend.db, this.shopId, kind, id, ownerId, field, messageId);
   }
 
   async localActivity(kind, id, ownerId, field) {
@@ -460,9 +469,12 @@ export class ServiceDesk {
       const ref = doc(collection(this.backend.db, ...shopPath(this.shopId, this.kind, this.id, "messages")));
       await runTransaction(this.backend.db, async tx => {
         if ((await tx.get(ref)).exists()) return;
-        const parent = this.enhanced && !this.shopId ? (await tx.get(doc(this.backend.db, this.kind, this.id))).data() : null;
+        const parent = this.shopId ? this.scopedAlerts : this.enhanced;
+        const request = parent
+          ? (await tx.get(doc(this.backend.db, ...shopPath(this.shopId, this.kind, this.id)))).data()
+          : null;
         tx.set(ref, { ...sender, createdAt: serverTimestamp() });
-        if (parent) this.activityUpdate(tx, this.kind, this.id, parent.ownerId, field);
+        if (request) this.activityUpdate(tx, this.kind, this.id, request.ownerId, field, ref.id);
       });
     }
     this.text = "";
@@ -487,7 +499,6 @@ export class ServiceDesk {
   }
 }
 const defaultForm = { service: "pvc-id", quantity: "1", details: "", size: "", sides: "Single-sided" };
-const threadKey = (kind, id) => kind + "--" + id;
 const designKey = (id, side) => side === "back" ? id + "/back" : id;
 const manilaInput = value => value ? new Date(value + 8 * 3600000).toISOString().slice(0, 16) : "";
 
@@ -539,7 +550,6 @@ function designPicker(s, desk, side, label) {
 const mergeMessages = (a, b) => [...new Map([...a,...b].map(row => [row.id,row])).values()]
   .sort((a,b) => millis(a.createdAt) - millis(b.createdAt) || a.id.localeCompare(b.id));
 const record = doc => ({ id: doc.id, ...doc.data({ serverTimestamps: "estimate" }) });
-const millis = value => value?.toMillis?.() ?? value ?? 0;
 const newest = (a, b) => millis(b.updatedAt) - millis(a.updatedAt);
 const date = value => millis(value) ? new Date(millis(value)).toLocaleString() : "";
 const url = id => encodeURIComponent(id);

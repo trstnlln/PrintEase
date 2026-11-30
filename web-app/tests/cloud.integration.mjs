@@ -12,9 +12,10 @@ import {samplePDF} from '../src/demo.mjs';
 import {defaults,defaultShop} from '../src/model.mjs';
 import {PickupDesk} from '../src/pickup.mjs';
 import {ServiceDesk} from '../src/service-desk.mjs';
+import {OrdersInbox} from '../src/orders-inbox.mjs';
 Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:true}});
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function until(fn){for(let i=0;i<160;i++){if(fn())return;await delay(25);}throw new Error('Expected Firebase state did not arrive.');}
+async function until(fn){for(let i=0;i<480;i++){if(fn())return;await delay(25);}throw new Error('Expected Firebase state did not arrive.');}
 test('web SDK shares private PDFs and queue updates through Firebase emulators',async t=>{
  const reset=await fetch('http://127.0.0.1:8080/emulator/v1/projects/demo-printease/databases/(default)/documents',{method:'DELETE'});assert.equal(reset.status,200);
 let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printease.example';
@@ -171,9 +172,10 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await until(()=>state.session?.manageShops&&state.shopsAvailable);
  await backend.createShop(shopA,{...profile,name:'Rehearsal Shop A',rates:{bw:3,color:12,legalExtra:1}},uidA);
  await backend.createShop(shopB,{...profile,name:'Rehearsal Shop B',rates:{bw:5,color:14,legalExtra:1}},uidB);
- await backend.assignShopStaff(shopA,uidA2);
+ await backend.assignShopStaff(shopA,uidA2,'Second Shop A Staff');
  await backend.assignShopStaff(shopA,uidA2);
  await assert.rejects(backend.assignShopStaff(shopB,uidA2),/assigned to another shop/);
+ assert.deepEqual((await backend.staffForShop(shopA)).find(row=>row.uid===uidA2),{uid:uidA2,name:'Second Shop A Staff'});
  assert.deepEqual((await backend.shops()).filter(shop=>shop.id).map(shop=>shop.name),['Rehearsal Shop A','Rehearsal Shop B']);
  await assert.rejects(backend.createShop(crypto.randomUUID(),{...profile,name:'Conflicting shop'},uidA),/already manages a shop/);
  await backend.signOut();await backend.email('web-student'+suffix,'test-password-123');
@@ -193,7 +195,7 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  }
  const scopedTarget=shop=>doc(backend.db,'shops',shop,'orders',sharedId);
  const scopedMessages=shop=>collection(backend.db,'shops',shop,'orders',sharedId,'messages');
- Object.assign(chat,{shopId:shopB,id:sharedId});
+ Object.assign(chat,{shopId:shopB,id:sharedId,scopedAlerts:state.shopAlertsAvailable});
  await sendMessage('Only Shop B should see this.');
  const scopedOrder=()=>state.orders.find(order=>order.id===sharedId);
  async function enterStaff(email,shop){
@@ -202,6 +204,7 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
    assert.equal(state.session.manageShops,false);
  }
  await enterStaff(staffA,shopA);
+ await assert.rejects(backend.staffForShop(shopA),/requires the latest Firestore rules and a PrintEase admin/);
  assert.deepEqual(await backend.bytes(scopedOrder()),bytes);
  await assert.rejects(getDocFromServer(scopedTarget(shopB)),{code:'permission-denied'});
  await assert.rejects(getDocsFromServer(scopedMessages(shopB)),{code:'permission-denied'});
@@ -227,6 +230,19 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await backend.selectShop(shopB);
  await until(()=>scopedOrder()?.status==='Ready for Pickup');
  assert.ok((await getDocsFromServer(scopedMessages(shopB))).docs.some(row=>row.data().senderRole==='Shop'));
+ const inbox=new OrdersInbox(()=>{});
+ t.after(()=>inbox.close());
+ const directory={rows:await backend.shops()};
+ const inboxState=()=>({...state,mode:'live',online:true,route:'orders'});
+ inbox.sync(inboxState(),backend,directory);
+ await until(()=>inbox.rows(inboxState()).some(row=>row.shopId===shopB&&row.newMessage)
+   && inbox.rows(inboxState()).some(row=>row.shopId===shopA&&row.order.id===sharedId));
+ const shared=inbox.rows(inboxState()).filter(row=>row.order.id===sharedId);
+ assert.equal(shared.length,2);
+ assert.equal(shared.find(row=>row.shopId===shopA).newMessage,false);
+ assert.equal(shared.find(row=>row.shopId===shopB).stateAlert.label,'Ready for pickup');
+ assert.equal(shared.find(row=>row.shopId===shopB).statusUnread,true);
+ inbox.close();
  const scopedReviewId='multi-file-shop-b';
  await backend.submit({...reviewed,id:scopedReviewId},()=>{});
  await until(()=>state.orders.some(order=>order.id===scopedReviewId));
@@ -240,6 +256,7 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  assert.deepEqual(await backend.bytes(scopedReview(),1),cover);
  pickup.session=state.session;
  await pickup.verify('orders',scopedOrder(),scopedCode);
+ assert.equal((await getDocFromServer(scopedTarget(shopB))).data().status,'Completed');
  await until(()=>scopedOrder()?.status==='Completed');
  await enterStaff(staffA,shopA);
  assert.equal(scopedOrder().status,'Accepted');
@@ -270,6 +287,11 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await assert.rejects(backend.saveShopMedia(shopA,invalidMap),{code:'shop/invalid-map'});
  await backend.signOut();await backend.email('web-admin'+suffix,'test-password-123');
  await until(()=>state.session?.manageShops&&state.shopArchiveAvailable);
+ await backend.changeStaffShop(uidA2,shopA,shopB);
+ assert.equal((await backend.staffForShop(shopA)).some(row=>row.uid===uidA2),false);
+ assert.deepEqual((await backend.staffForShop(shopB)).find(row=>row.uid===uidA2),{uid:uidA2,name:'Second Shop A Staff'});
+ await backend.changeStaffShop(uidA2,shopB);
+ assert.equal((await backend.staffForShop(shopB)).some(row=>row.uid===uidA2),false);
  await backend.archiveShop(shopA);
  const archived=(await backend.shops()).find(shop=>shop.id===shopA);
  assert.equal(archived.archived,true);

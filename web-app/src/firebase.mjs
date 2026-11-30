@@ -9,6 +9,7 @@ import { getStorage, ref, getBytes } from "firebase/storage";
 import { dayKey, canTransition, makeOrder, online, timeout, MAX_BYTES, validateOptions, defaultShop, validateShop, queueStatus, sameOptions, validPickupTime } from "./model.mjs";
 import { NANO_SHOP_ID, shopPath, shopSettingsPath, validShopId } from "./shop-scope.mjs";
 import { shopMediaId } from "./shop-media.mjs";
+import { changeStaffShop, staffForShop } from "./staff-access.mjs";
 class FirebaseBackend {
   constructor(config, change, documents = new HostedDocuments()) {
     this.documents = documents;
@@ -28,6 +29,8 @@ class FirebaseBackend {
     this.shopsAvailable = false;
     this.shopArchiveAvailable = false;
     this.nanoStaffAvailable = false;
+    this.staffManagementAvailable = false;
+    this.shopAlertsAvailable = false;
     this.settingsError = null;
     this.queueStatus = null;
     this.reviewAvailable = false;
@@ -49,6 +52,7 @@ class FirebaseBackend {
     this.unSettings?.();
     this.unQueueStatus?.();
     this.unQueueSource?.();
+    this.unStaff?.();
     this.unOrders = null;
     this.unSettings = null;
     if (!user) {
@@ -59,6 +63,8 @@ class FirebaseBackend {
       this.shopsAvailable = false;
       this.shopArchiveAvailable = false;
       this.nanoStaffAvailable = false;
+      this.staffManagementAvailable = false;
+      this.shopAlertsAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -78,6 +84,8 @@ class FirebaseBackend {
       this.shopsAvailable = false;
       this.shopArchiveAvailable = false;
       this.nanoStaffAvailable = false;
+      this.staffManagementAvailable = false;
+      this.shopAlertsAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -96,11 +104,19 @@ class FirebaseBackend {
       } catch {
       }
       const manageShops = token.claims.admin === true || consoleAdmin;
-      const [shopsAvailable, staffId, canArchive, nanoStaffAvailable] = await Promise.all([
-        timeout(getDocFromServer(doc(this.db, "capabilities", "multi-shop-v1")), 6000).then(() => true, () => false),
-        timeout(getDocFromServer(doc(this.db, "shopStaff", user.uid)), 6000).then(snap => snap.data()?.shopId, () => ""),
-        manageShops && timeout(getDocFromServer(doc(this.db, "capabilities", "shop-admin-v2")), 6000).then(() => true, () => false),
-        timeout(getDocFromServer(doc(this.db, "capabilities", "nano-staff-v1")), 6000).then(() => true, () => false)
+      const assignmentRef = doc(this.db, "shopStaff", user.uid);
+      const capability = name => timeout(getDocFromServer(doc(this.db, "capabilities", name)), 6000)
+        .then(() => true, () => false);
+      const [
+        shopsAvailable, staffId, canArchive, nanoStaffAvailable,
+        staffManagementAvailable, shopAlertsAvailable
+      ] = await Promise.all([
+        capability("multi-shop-v1"),
+        timeout(getDocFromServer(assignmentRef), 6000).then(snap => snap.data()?.shopId, () => ""),
+        manageShops && capability("shop-admin-v2"),
+        capability("nano-staff-v1"),
+        capability("staff-management-v1"),
+        capability("shop-alerts-v1")
       ]);
       if (generation !== this.generation) return;
       const assignedNano = shopsAvailable && nanoStaffAvailable && staffId === NANO_SHOP_ID
@@ -124,8 +140,25 @@ class FirebaseBackend {
       this.shopsAvailable = shopsAvailable;
       this.shopArchiveAvailable = canArchive;
       this.nanoStaffAvailable = nanoStaffAvailable;
-      this.session = { uid: user.uid, name: user.displayName || user.email?.split("@")[0] || "Customer", email: user.email, admin: isAdmin, manageShops, shopId, photoUrl: user.photoURL || null, provider: user.providerData?.some((p) => p.providerId === "google.com") ? "google" : "email" };
+      this.staffManagementAvailable = staffManagementAvailable;
+      this.shopAlertsAvailable = shopAlertsAvailable;
+      this.session = {
+        uid: user.uid,
+        name: user.displayName || user.email?.split("@")[0] || "Customer",
+        email: user.email,
+        admin: isAdmin,
+        manageShops,
+        shopId,
+        photoUrl: user.photoURL || null,
+        provider: user.providerData?.some((p) => p.providerId === "google.com") ? "google" : "email"
+      };
       this.emit();
+      if (staffManagementAvailable) {
+        this.unStaff = onSnapshot(assignmentRef, { includeMetadataChanges: true }, snapshot => {
+          if (generation !== this.generation || snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+          if ((snapshot.data()?.shopId || "") !== (staffId || "")) this.bind(user);
+        }, () => {});
+      }
       timeout(getDocFromServer(doc(this.db, "capabilities", "print-review-v1")), 10000).then(() => {
         if (generation === this.generation) {
           this.reviewAvailable = true;
@@ -220,7 +253,25 @@ class FirebaseBackend {
     }, () => {});
   }
   emit() {
-    this.change({ session: this.session, shopId: this.shopId, shopsAvailable: this.shopsAvailable, shopArchiveAvailable: this.shopArchiveAvailable, nanoStaffAvailable: this.nanoStaffAvailable, orders: this.orders, ready: true, cached: this.cache, settings: this.settings, settingsError: this.settingsError, queueStatus: this.queueStatus, reviewAvailable: this.reviewAvailable, paperSizesAvailable: this.paperSizesAvailable, printToolsAvailable: this.printToolsAvailable, syncError: this.error || this.persistenceWarning || null });
+    this.change({
+      session: this.session,
+      shopId: this.shopId,
+      shopsAvailable: this.shopsAvailable,
+      shopArchiveAvailable: this.shopArchiveAvailable,
+      nanoStaffAvailable: this.nanoStaffAvailable,
+      staffManagementAvailable: this.staffManagementAvailable,
+      shopAlertsAvailable: this.shopAlertsAvailable,
+      orders: this.orders,
+      ready: true,
+      cached: this.cache,
+      settings: this.settings,
+      settingsError: this.settingsError,
+      queueStatus: this.queueStatus,
+      reviewAvailable: this.reviewAvailable,
+      paperSizesAvailable: this.paperSizesAvailable,
+      printToolsAvailable: this.printToolsAvailable,
+      syncError: this.error || this.persistenceWarning || null
+    });
   }
   google() {
     online();
@@ -277,7 +328,7 @@ class FirebaseBackend {
     const records = snap.docs.filter(record => record.id !== NANO_SHOP_ID);
     return [entry("", nano.exists() ? nano.data() : defaultShop(), media), ...records.map(record => entry(record.id, record.data(), media))];
   }
-  async assignShopStaff(shopId, staffUid = "") {
+  async assignShopStaff(shopId, staffUid = "", staffName = "") {
     online();
     if (!this.session?.manageShops || !this.shopsAvailable) throw new Error("Only a PrintEase admin can add shop staff.");
     if (!shopId && !this.nanoStaffAvailable) throw new Error("Publish the latest Firestore rules before adding Nano staff.");
@@ -285,6 +336,8 @@ class FirebaseBackend {
     if ((shopId || staffUid) && (!/^[A-Za-z0-9_-]{1,128}$/.test(staffUid) || staffUid === this.session.uid)) {
       throw new Error("Enter the Firebase UID of a separate staff account.");
     }
+    const name = staffName.trim();
+    if (name.length > 100) throw new Error("Use up to 100 characters for the staff name.");
     const assignedShopId = shopId || NANO_SHOP_ID;
     const shop = doc(this.db, "shops", assignedShopId);
     const staff = staffUid ? doc(this.db, "shopStaff", staffUid) : null;
@@ -300,8 +353,17 @@ class FirebaseBackend {
         throw new Error("This account is assigned to another shop.");
       }
       if (!existing.exists()) tx.set(shop, { name: defaultShop().name });
-      if (staff && !assignment.exists()) tx.set(staff, { shopId: assignedShopId });
+      if (staff && !assignment.exists()) tx.set(staff, {
+        shopId: assignedShopId,
+        ...(this.staffManagementAvailable && name ? { name } : {})
+      });
     }));
+  }
+  staffForShop(shopId) {
+    return staffForShop(this, shopId);
+  }
+  changeStaffShop(uid, fromShop, toShop) {
+    return changeStaffShop(this, uid, fromShop, toShop);
   }
   async selectShop(shopId) {
     online();
@@ -537,6 +599,7 @@ class FirebaseBackend {
     this.unSettings?.();
     this.unQueueStatus?.();
     this.unQueueSource?.();
+    this.unStaff?.();
   }
 }
 export {
