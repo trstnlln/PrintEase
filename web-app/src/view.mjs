@@ -125,7 +125,7 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
     ${connection ? `<div class="notice">${icon("wifi")}<span>${e(connection)}</span></div>` : ""}
     ${printQueue && priorities ? `<div class="queue-priorities">${priorities}</div>` : priorities}
     ${overview ? (admin ? "" : homePrintPanel(s)) + shopList : changeShopButton(s)}
-    ${servicesAvailable(s) ? serviceEntry(admin) : ""}
+    ${serviceEntry(s)}
     ${overview ? dashboardOverview(s, shopList) : ""}
     <section${printQueue ? ' class="queue-requests" aria-label="Print requests"' : ""}>
       ${!admin && overview ? '<div class="section-head"><h2>Recent requests</h2><a class="text-action" href="#orders">View all</a></div>' : ""}
@@ -141,13 +141,20 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
     ${printQueue ? "</div>" : ""}`;
 }
 
-function serviceEntry(admin) {
+function serviceEntry(s) {
+  const { admin, queueReadOnly } = s.session;
+  const available = servicesAvailable(s);
+  const description = available
+    ? admin ? "Review requests, send quotes and reply to customers." : "Request PVC ID, bookbinding, scanning, and more."
+    : queueReadOnly ? "Staff assigned to this shop can view and handle its service requests."
+    : admin ? "Service requests for this shop need the latest Firestore rules. Publish the rules and reload PrintEase."
+    : "This shop’s online service requests are awaiting setup.";
   return `<section class="card service-entry">
     <div><h2>${admin ? "Service requests" : "Other shop services"}</h2>
-      <p class="muted">${admin ? "Review requests, send quotes and reply to customers." : "Request PVC ID, bookbinding, scanning, and more."}</p>
+      <p class="muted">${description}</p>
     </div>
-    <a class="button outline" href="#services">${admin ? "Open service requests" : "Browse service requests"}</a>
-    ${admin ? "" : '<a class="button" href="#service-new">Request a service</a>'}
+    ${available ? `<a class="button outline" href="#services">${admin ? "Open service requests" : "Browse service requests"}</a>` : ""}
+    ${available && !admin && s.settings.acceptingOrders ? '<a class="button" href="#service-new">Request a service</a>' : ""}
   </section>`;
 }
 

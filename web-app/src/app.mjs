@@ -409,14 +409,24 @@ class PrintEase {
         });
         return;
       }
-      case "select-shop": {
+      case "select-shop":
+      case "request-shop-service": {
         if (!this.canOpenShops() || this.s.session.admin) return;
+        const shopId = node.dataset.id || "";
+        const uid = this.s.session.uid;
+        const service = action === "request-shop-service";
+        const route = service ? "service-new" : "home";
+        if (service) {
+          const shop = listedShops(this.s, this.directory).find(row => row.id === shopId);
+          if (!shop?.acceptingOrders || shop.archived || !servicesAvailable({ ...this.s, shopId })) return;
+          if (shopId === (this.s.shopId || "")) return this.go(route);
+        }
         const selected = await this.action(async () => {
           if (this.s.draft.pdf && !(await this.saveDraft(true))) throw new Error("Finish or discard your draft before switching shops.");
-          await this.backend.selectShop(node.dataset.id);
-          return true;
+          await this.backend.selectShop(shopId);
+          return this.s.session?.uid === uid && (this.s.shopId || "") === shopId;
         });
-        if (selected) this.go("home");
+        if (selected) this.go(route);
         return;
       }
       case "service-pick-file":

@@ -174,8 +174,12 @@ export function homeShopList(state, directory, inbox) {
   const shops = listedShops(state, directory).filter(shop => !shop.archived);
   const cards = shops.map(shop => {
     const queue = inbox?.scopes.get(shop.id)?.queue ?? (shop.id === (state.shopId || "") ? state.queueStatus : null);
+    const canRequest = !state.session.admin && shop.acceptingOrders && (!shop.id || state.scopedServicesAvailable);
+    const service = canRequest ? `<button class="button outline" data-action="request-shop-service" data-id="${e(shop.id)}"
+      aria-label="Request a service at ${e(shop.name)}" ${disabled}>Request a service</button>` : "";
+    const actions = selectShopAction(state, shop, disabled) + service;
     return shopCard({ settings: shop, shopId: shop.id, shopMedia: shop.media },
-      false, true, selectShopAction(state, shop, disabled), state.session.admin ? undefined : queue);
+      false, true, actions, state.session.admin ? undefined : queue);
   });
   return `<section class="stack home-shops" aria-labelledby="home-shops-title">
     <h2 id="home-shops-title">Print shops</h2>

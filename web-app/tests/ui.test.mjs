@@ -170,6 +170,27 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
  assert.equal(app.s.route,'home');
 });
 
+test('a customer can start a service request from the card of a different shop',async t=>{
+ const app=await setup(t);
+ await app.backend.login(false);
+ const shopId='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ const shop={...app.s.settings,id:shopId,name:'Gigaprint'};
+ Object.assign(app.s,{shopsAvailable:true,scopedServicesAvailable:true,shopId:''});
+ app.backend.shops=async()=>[shop];
+ app.backend.selectShop=async id=>{
+  assert.equal(id,shopId);
+  Object.assign(app.s,{shopId,settings:shop});
+ };
+ app.go('home');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ const button=document.querySelector(`[data-action="request-shop-service"][data-id="${shopId}"]`);
+ assert.equal(button.getAttribute('aria-label'),'Request a service at Gigaprint');
+ await app.onClick({target:button,preventDefault(){}});
+ assert.equal(app.s.route,'service-new');
+ assert.equal(app.services.shopId,shopId);
+ assert.match(document.querySelector('.page-title').textContent,/Gigaprint/);
+});
+
 test('PrintEase Admin Home lists every active shop and Shop Staff Home stays in its assigned shop', async t => {
  const app=await setup(t);
  await app.backend.login(true);
@@ -644,6 +665,10 @@ test('scoped shop staff get the same queue shortcuts and service entry as Nano',
  assert.deepEqual([...queue.querySelectorAll('.service-priorities h2')].map(title=>title.firstChild.textContent.trim()),
   ['Needs quote','Ready for pickup']);
  assert.equal(queue.querySelector('.service-entry a').getAttribute('href'),'#services');
+ app.s.scopedServicesAvailable=false;
+ app.render();
+ assert.match(document.querySelector('.service-entry').textContent,/latest Firestore rules/);
+ assert.equal(document.querySelector('.service-entry a'),null);
 });
 test('the platform queue picker switches shops and renders unassigned requests as view only',async t=>{
  const app=await setup(t);
