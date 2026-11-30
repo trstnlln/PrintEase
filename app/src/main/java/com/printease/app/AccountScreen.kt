@@ -34,7 +34,11 @@ fun AccountContent(
             UserAvatar(session, size = 88.dp)
             Text(session.name, style = MaterialTheme.typography.titleLarge)
             Text(session.email, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (session.admin) Text("Shop administrator", fontWeight = FontWeight.SemiBold)
+            if (session.admin)
+                Text(
+                    if (demo) "Shop Staff" else "PrintEase Admin",
+                    fontWeight = FontWeight.SemiBold,
+                )
         }
         ShopCard(settings, Modifier.fillMaxWidth(), if (session.admin) onSettings else null)
         Panel(Modifier.fillMaxWidth()) {

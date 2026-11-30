@@ -465,12 +465,23 @@ test('customers see aggregate workload while the header syncs without a refresh 
  app.go('request');
  assert.ok(document.querySelector('.queue-status-card'));
 });
-test('customer accounts omit a role badge and shop accounts keep their administrator label',async t=>{
+test('Account distinguishes shop staff from the PrintEase admin and shows the management button when available',async t=>{
  const app=await setup(t);await app.backend.login(false);app.go('account');
  const profile=()=>document.querySelector('.account-grid>section');
- assert.doesNotMatch(profile().textContent,/\bStudent\b|Shop administrator/);
+ assert.equal(profile().querySelector('.badge'),null);
  await app.backend.login(true);app.go('account');
- assert.match(profile().textContent,/Shop administrator/);
+ app.s.shopsAvailable=true;
+ app.render();
+ assert.equal(profile().querySelector('.badge').textContent,'Shop Staff');
+ assert.equal(profile().querySelector('[data-action="open-shops"]'),null);
+ app.s.session.manageShops=true;
+ app.render();
+ assert.equal(profile().querySelector('.badge').textContent,'PrintEase Admin');
+ assert.equal(profile().querySelector('[data-action="open-shops"]').textContent,'Manage printing shops');
+ app.s.shopsAvailable=false;
+ app.render();
+ assert.equal(profile().querySelector('.badge').textContent,'PrintEase Admin');
+ assert.equal(profile().querySelector('[data-action="open-shops"]'),null);
 });
 test('the top picker accepts a batch and keeps print settings close to each file',async t=>{
  const app=await setup(t);await app.backend.login(false);app.go('request');
