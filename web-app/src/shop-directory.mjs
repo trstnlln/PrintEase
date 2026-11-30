@@ -1,3 +1,4 @@
+import { offeredServices } from "./service-catalog.mjs";
 import { defaultShop, errorMessage, escapeHtml as e, validateShop } from "./model.mjs";
 import { googleMapsUrl, SHOP_PHOTO_MB, shopMediaForm, shopPhotoUrl } from "./shop-media.mjs";
 import { icon } from "./ui.mjs";
@@ -174,7 +175,7 @@ export function homeShopList(state, directory, inbox) {
   const shops = listedShops(state, directory).filter(shop => !shop.archived);
   const cards = shops.map(shop => {
     const queue = inbox?.scopes.get(shop.id)?.queue ?? (shop.id === (state.shopId || "") ? state.queueStatus : null);
-    const canRequest = !state.session.admin && shop.acceptingOrders && (!shop.id || state.scopedServicesAvailable);
+    const canRequest = !state.session.admin && shop.acceptingOrders && (!shop.id || state.scopedServicesAvailable) && offeredServices(shop).length;
     const service = canRequest ? `<button class="button outline" data-action="request-shop-service" data-id="${e(shop.id)}"
       aria-label="Request a service at ${e(shop.name)}" ${disabled}>Request a service</button>` : "";
     const actions = selectShopAction(state, shop, disabled) + service;

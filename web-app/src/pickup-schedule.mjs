@@ -47,3 +47,12 @@ export function nextPickupWindow(schedule, now = Date.now()) {
   }
   return null;
 }
+
+export function pickupOpen(schedule, now = Date.now()) {
+  if (!schedule) return null;
+  const local = new Date(now + 8 * 3600000);
+  const day = (local.getUTCDay() + 6) % 7 + 1;
+  const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
+  const closed = schedule.closed.split(",").includes(local.toISOString().slice(0, 10));
+  return !closed && schedule.days.includes(day) && minute >= schedule.open && minute < schedule.close;
+}

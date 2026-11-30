@@ -534,3 +534,26 @@ test('service desk binds unread activity to participants and protects quotes and
   await assertSucceeds(updateDoc(doc(staff, path), { documentDeletedAt: Date.now() }));
   await assertSucceeds(getDoc(doc(customer, path)));
 });
+
+test('a shop catalog limits new service requests while existing requests keep their workflow',async()=>{
+ const {serverTimestamp}=require('firebase/firestore');
+ const shop='efefefef-0000-4000-a000-eeeeeeeeeeee';
+ const adminDb=admin().firestore(), buyer=student().firestore();
+ const staff=env.authenticatedContext('catalog-staff').firestore();
+ const profile=doc(adminDb,'shops',shop);
+ await assertSucceeds(setDoc(profile,{...settings(),serviceCatalog:{scan:20}}));
+ await assertSucceeds(setDoc(doc(adminDb,'shopStaff','catalog-staff'),{shopId:shop}));
+ await assertFails(updateDoc(doc(staff,'shops',shop),{version:2,serviceCatalog:{invalid:20}}));
+ await assertFails(updateDoc(doc(staff,'shops',shop),{version:2,serviceCatalog:{scan:1.5}}));
+ const data={
+  ownerId:'student',customerName:'Alex',service:'scan',quantity:1,details:'',size:'',sides:'',design:null,
+  status:'Submitted',version:0,quote:null,pickup:'',createdAt:serverTimestamp(),updatedAt:serverTimestamp()
+ };
+ const id='service-aaaaaaaa-1000-4000-b000-aaaaaaaaaaaa';
+ await assertFails(setDoc(doc(buyer,'shops',shop,'serviceRequests',id),{...data,service:'bookbind'}));
+ await assertSucceeds(setDoc(doc(buyer,'shops',shop,'serviceRequests',id),data));
+ await assertSucceeds(updateDoc(doc(staff,'shops',shop),{version:2,serviceCatalog:{}}));
+ await assertSucceeds(updateDoc(doc(staff,'shops',shop,'serviceRequests',id),{
+  status:'Quoted',version:1,quote:20,pickup:'Tomorrow',updatedAt:serverTimestamp()
+ }));
+});

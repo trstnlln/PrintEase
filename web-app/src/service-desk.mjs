@@ -3,15 +3,8 @@ import { millis, saveRead, scopedKey, threadKey, watchActivity, watchReads, writ
 import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, startAfter, where } from "firebase/firestore";
 import * as demo from "./db.mjs";
 import { escapeHtml as e, MAX_FILE_MB, pesos } from "./model.mjs";
+import { offeredServices, offersService, serviceNames as names } from "./service-catalog.mjs";
 
-export const catalog = [
-  ["pvc-id", "PVC ID"], ["print-edit", "Print & edit"], ["photocopy", "Photocopy"],
-  ["bookbind", "Bookbind"], ["scan", "Scan"], ["tarpapel", "Tarpapel"],
-  ["school-supplies", "School supplies"], ["laminate", "Laminate"], ["rush-id", "Rush ID"],
-  ["vellum-magazine", "Vellum / Magazine"], ["tarpaulin", "Tarpaulin layout & CAD"],
-  ["brochure-booklet", "Brochure & Booklet"]
-];
-const names = new Map(catalog);
 const nextStatus = { Approved: "In progress", "In progress": "Ready for pickup", "Ready for pickup": "Completed" };
 const cancelStates = ["Submitted", "Quoted", "Declined"];
 const quoteStates = [...cancelStates, "Approved"];
@@ -215,6 +208,7 @@ export class ServiceDesk {
   }
 
   sync(state, backend) {
+    this.shop = state.settings;
     const route = state.route;
     const kind = route === "order-messages" ? "orders" : "serviceRequests";
     const id = ["service-detail", "order-messages"].includes(route) ? state.selected : "";
@@ -376,6 +370,7 @@ export class ServiceDesk {
       await demo.remove("settings", draftKey).catch(() => {});
       return id;
     }
+    if (!offersService(this.shop, fields.service)) throw new Error("Choose a service this shop still offers.");
     const current = this.key;
     const stage = (label, name, percent = null) => {
       if (this.key !== current) return;
@@ -613,9 +608,17 @@ export function serviceView(s, desk, pickup = "") {
   if (s.route === "service-new" && !s.session.admin) {
     const f = desk.form;
     if (s.settings?.acceptingOrders === false) return head + '<p class="notice">Online requests are paused. Try again later.</p>';
+    const services = offeredServices(s.settings);
+    if (!services.length) return head + '<p class="notice">This shop has no online services listed.</p>';
+    const validService = offersService(s.settings, f.service);
+    const startingPrice = validService && s.settings.serviceCatalog?.[f.service];
     return head + `<form id="service-request-form" class="card stack service-form">
       <p class="muted">${e(s.settings.name)} will confirm availability, total price, and pickup before you approve.</p>
-      ${field("service-choice", "Service", `<select id="service-choice">${catalog.map(([id, label]) => `<option value="${id}"${id === f.service ? " selected" : ""}>${e(label)}</option>`).join("")}</select>`)}
+      ${field("service-choice", "Service", `<select id="service-choice" required>
+        ${validService ? "" : '<option value="">Choose an available service</option>'}
+        ${services.map(([id, label]) => `<option value="${id}"${id === f.service ? " selected" : ""}>${e(label)}</option>`).join("")}
+      </select>`)}
+      ${startingPrice ? `<p class="small">Starting price ${pesos(startingPrice)}. The shop will confirm the total.</p>` : ""}
       ${field("service-quantity", "Quantity", `<input id="service-quantity" type="number" min="1" max="1000" required value="${e(f.quantity)}">`)}
       ${f.service === "tarpaulin" ? field("service-size", "Dimensions and unit", `<input id="service-size" maxlength="120" required placeholder="e.g. 3 × 4 ft" value="${e(f.size)}">`) : ""}
       ${isIdService(f.service) ? field("service-sides", "Print sides", `<select id="service-sides">${["Single-sided","Double-sided"].map(side => `<option${side === f.sides ? " selected" : ""}>${side}</option>`).join("")}</select>`) : ""}
@@ -627,7 +630,7 @@ export function serviceView(s, desk, pickup = "") {
       ${desk.submitStage ? `<div class="service-transfer" role="status"><p>${e(desk.submitStage.label)} ${e(desk.submitStage.name)}
         ${desk.submitStage.percent === null ? "" : `· ${desk.submitStage.percent}%`}</p>
         ${desk.submitStage.percent === null ? "" : `<progress aria-label="File upload progress" max="100" value="${desk.submitStage.percent}"></progress>`}</div>` : ""}
-      <button class="button" ${disabled(s)}>${s.busy ? "Sending…" : "Send request"}</button>
+      <button class="button" ${validService ? disabled(s) : "disabled"}>${s.busy ? "Sending…" : "Send request"}</button>
     </form>`;
   }
   const r = desk.request;

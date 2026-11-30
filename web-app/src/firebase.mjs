@@ -34,6 +34,7 @@ class FirebaseBackend {
     this.adminQueueAvailable = false;
     this.shopAlertsAvailable = false;
     this.scopedServicesAvailable = false;
+    this.shopCatalogAvailable = false;
     this.settingsError = null;
     this.queueStatus = null;
     this.reviewAvailable = false;
@@ -71,6 +72,7 @@ class FirebaseBackend {
       this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
       this.scopedServicesAvailable = false;
+      this.shopCatalogAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -95,6 +97,7 @@ class FirebaseBackend {
       this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
       this.scopedServicesAvailable = false;
+      this.shopCatalogAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
       this.error = null;
@@ -118,7 +121,8 @@ class FirebaseBackend {
         .then(() => true, () => false);
       const [
         shopsAvailable, staffId, canArchive, nanoStaffAvailable,
-        staffManagementAvailable, shopAlertsAvailable, adminQueueAvailable, staffDelegationAvailable, scopedServicesAvailable
+        staffManagementAvailable, shopAlertsAvailable, adminQueueAvailable, staffDelegationAvailable,
+        scopedServicesAvailable, shopCatalogAvailable
       ] = await Promise.all([
         capability("multi-shop-v1"),
         timeout(getDocFromServer(assignmentRef), 6000).then(snap => snap.data()?.shopId, () => ""),
@@ -128,7 +132,8 @@ class FirebaseBackend {
         capability("shop-alerts-v1"),
         manageShops && capability("admin-queue-v1"),
         capability("staff-delegation-v1"),
-        capability("scoped-services-v1")
+        capability("scoped-services-v1"),
+        capability("shop-catalog-v1")
       ]);
       if (generation !== this.generation) return;
       const assignedNano = shopsAvailable && nanoStaffAvailable && staffId === NANO_SHOP_ID
@@ -164,6 +169,7 @@ class FirebaseBackend {
       this.adminQueueAvailable = adminQueueAvailable;
       this.shopAlertsAvailable = shopAlertsAvailable;
       this.scopedServicesAvailable = scopedServicesAvailable;
+      this.shopCatalogAvailable = shopCatalogAvailable;
       this.session = {
         uid: user.uid,
         name: user.displayName || user.email?.split("@")[0] || "Customer",
@@ -288,6 +294,7 @@ class FirebaseBackend {
       adminQueueAvailable: this.adminQueueAvailable,
       shopAlertsAvailable: this.shopAlertsAvailable,
       scopedServicesAvailable: this.scopedServicesAvailable,
+      shopCatalogAvailable: this.shopCatalogAvailable,
       orders: this.orders,
       ready: true,
       cached: this.cache,
@@ -500,11 +507,14 @@ class FirebaseBackend {
     if (draft.addons?.length && !review) throw new Error("Add-ons are unavailable. Refresh before submitting.");
     let order = makeOrder(draft.id, session, draft.pdf, draft.options, this.settings.rates);
     const orderRef = doc(this.db, ...shopPath(shopId, "orders", order.id));
+    const matchesDraft = saved => (saved.documentStore !== "hosted" || saved.fileHash === draft.pdf.sha256) &&
+      sameOptions(saved.options, draft.options) && JSON.stringify(saved.review?.addons || []) === JSON.stringify(review?.addons || []) &&
+      sameAttachments(saved.attachments, attachments);
     const prior = await timeout(getDocFromServer(orderRef));
     if (prior.exists()) {
       const saved = prior.data();
       if (["Cancelled", "Rejected"].includes(saved.status)) throw new Error("This request was closed. Check Orders, then discard the draft to start a new request.");
-      if (saved.documentStore === "hosted" && saved.fileHash !== draft.pdf.sha256 || !sameOptions(saved.options, draft.options) || JSON.stringify(saved.review?.addons || []) !== JSON.stringify(review?.addons || []) || !sameAttachments(saved.attachments, attachments)) throw new Error("This request was already submitted with an earlier document or options. Check Orders before starting a new request.");
+      if (!matchesDraft(saved)) throw new Error("This request was already submitted with an earlier document or options. Check Orders before starting a new request.");
       return order.id;
     }
     const shop = await timeout(getDocFromServer(doc(this.db, ...shopSettingsPath(shopId))));
@@ -520,7 +530,12 @@ class FirebaseBackend {
     if (specialPaper) order.estimatedCost = 0;
     Object.assign(order, await uploadRequestFiles(this.documents,user,draft,onProgress,review || shopId ? order.id : null, shopId));
     const { id, ...metadata } = order;
-    await timeout(setDoc(orderRef, metadata));
+    try {
+      await timeout(setDoc(orderRef, metadata));
+    } catch (error) {
+      const saved = await timeout(getDocFromServer(orderRef), 4000).then(record => record.data(), () => null);
+      if (!saved || !matchesDraft(saved) || ["Cancelled", "Rejected"].includes(saved.status)) throw error;
+    }
     onProgress(1);
     return id;
   }

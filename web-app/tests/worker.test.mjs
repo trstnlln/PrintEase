@@ -131,9 +131,13 @@ test('an interrupted batch skips private PDFs the server already received',async
  const user={uid:'student',getIdToken:async()=>token('student')}, orderId='draft-batch';
  const updates=[];
  await assert.rejects(uploadRequestFiles(uploader,user,draft,(fraction,file)=>updates.push(file),orderId),/File 2 of 2 \(Slides.pdf\)/);
+ assert.ok(updates.some(file=>file.index===0&&file.phase==='uploaded'));
  fail=false;
- await uploadRequestFiles(uploader,user,draft,()=>{},orderId);
+ const retry=[];
+ await uploadRequestFiles(uploader,user,draft,(_,file)=>retry.push(file),orderId);
  assert.deepEqual(sent,[firstHash,secondHash,secondHash]);
+ assert.ok(retry.some(file=>file.index===0&&file.phase==='reused'));
+ assert.equal(retry.at(-1).phase,'saving');
  assert.ok(updates.some(file=>file.index===0&&file.fraction===.97));
  const path='/api/uploads/'+orderId+'/'+firstHash;
  assert.equal((await s.call(path,{method:'HEAD',jwt:null})).status,401);

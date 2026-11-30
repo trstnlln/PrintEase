@@ -77,6 +77,8 @@ The web **Orders** page reads the signed-in customer's orders across shops. Fire
 
 After publishing the current rules, assigned staff at Gigaprint and other listed shops see **Needs reply**, **Needs quote**, **Ready for pickup**, and **Service requests** in their queue. Customers choose the shop before creating a service request. The quote, attachments, messages, pickup code, and payment record stay with that shop.
 
+Use **Queue → Shop details & rates → Service catalog** to publish the services customers can request online. Leave a price blank for a shop quote. A starting price helps customers plan. The shop still sends a quote for approval. The **Paper availability** and **Pickup schedule** settings control the stock and pickup information on the shop card.
+
 Rules enforce student ownership, quote validation, document path/hash binding, immutable submitted details, allowed status transitions and atomic queue numbers. Clients cannot grant themselves an administrator role. The current rules also enable administrator pickup estimates and contact settings, private per-user web push subscriptions and administrator delivery receipts. They also enforce quoted-price approval, same-order corrections, requested add-ons and the eligibility check for completed PDF cleanup. Republish them when updating to the pickup experience version.
 
 ## 5. Create the shop administrator

@@ -437,7 +437,10 @@ test('a private, one-time pickup code and counter payment appear to their partic
  await app.backend.login(false);
  app.go('detail','sample-1042');
  await settle(() => document.querySelector('.pickup-secret'));
- assert.equal(document.querySelector('.detail-grid > .stack').firstElementChild.classList.contains('pickup-detail-card'),true);
+ const lead = document.querySelector('.detail-grid > .stack').firstElementChild;
+ assert.ok(lead.classList.contains('customer-order-lead'));
+ assert.ok(lead.querySelector('.pickup-secret'));
+ assert.match(lead.querySelector('.pickup-destination').textContent,/View location/);
  const code = document.querySelector('.pickup-secret').textContent;
  assert.match(code, /^[A-Z2-9]{8}$/);
  assert.equal(document.querySelector('.collection-pass'), null);
@@ -711,6 +714,35 @@ test('the platform queue picker switches shops and renders unassigned requests a
  app.render();
  assert.equal(document.querySelector('#admin-queue-shop'),null);
 });
+test('desktop queue keeps its selected PDF and filter when staff return from the request',async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ app.s.queueDesktop=true;
+ let loaded=null;
+ app.queuePreview.sync=(container,key,load,options)=>{
+  loaded=options;
+  container.parentElement.querySelector('[data-action="queue-print"]').disabled=false;
+ };
+ let prints=0;
+ app.queuePreview.print=()=>{prints++;};
+ const click=selector=>app.onClick({target:document.querySelector(selector),preventDefault(){}});
+ app.go('orders');
+ await click('[data-filter="Active"]');
+ const button=document.querySelector('.queue-workbench [data-action="order"]');
+ const id=button.dataset.id;
+ await app.onClick({target:button,preventDefault(){}});
+ assert.equal(app.s.route,'orders');
+ assert.equal(app.s.queueSelection,id);
+ assert.equal(loaded,app.s.orders.find(order=>order.id===id).options);
+ assert.match(document.querySelector('.queue-workspace').textContent,/Selected pages/);
+ await click('[data-action="queue-print"]');
+ assert.equal(prints,1);
+ await click('[data-action="queue-open-request"]');
+ assert.equal(app.s.route,'detail');
+ app.go('orders');
+ assert.equal(app.s.filter,'Active');
+ assert.equal(app.s.queueSelection,id);
+});
 test('the mobile Orders view filters shops without changing the active order destination',async t=>{
  const app=await setup(t);
  await app.backend.login(false);
@@ -962,6 +994,69 @@ test('shop print opens the PC print dialog with selected pages and keeps Downloa
  release(new Uint8Array());
  await loading;
 });
+test('shop staff configure service availability and starting prices for customers',async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ app.go('settings');
+ const enable=document.getElementById('shop-catalog-enabled');
+ enable.checked=true;
+ app.onInput({target:enable});
+ const pvc=document.getElementById('catalog-offer-pvc-id');
+ pvc.checked=false;
+ app.onInput({target:pvc});
+ const price=document.getElementById('catalog-price-scan');
+ price.value='25';
+ app.onInput({target:price});
+ await app.onSubmit({target:document.getElementById('shop-form'),preventDefault(){}});
+ assert.equal(app.s.settings.serviceCatalog.scan,25);
+ assert.equal(Object.hasOwn(app.s.settings.serviceCatalog,'pvc-id'),false);
+ await app.backend.login(false);
+ app.go('service-new');
+ for(let count=0;count<30&&!document.getElementById('service-choice');count++){
+  await new Promise(resolve=>setTimeout(resolve,5));
+ }
+ const choice=document.getElementById('service-choice');
+ assert.equal([...choice.options].some(option=>option.value==='pvc-id'),false);
+ choice.value='scan';
+ app.onInput({target:choice});
+ assert.match(document.getElementById('service-request-form').textContent,/Starting price ₱25.00/);
+});
+
+test('interrupted print submissions show completed and retryable files and reuse the request ID',async t=>{
+ const app=await setup(t);
+ await app.backend.login(false);
+ const file=name=>({
+  pdf:{name,sha256:'0'.repeat(64),pages:1,bytes:6},
+  file:new Blob(['%PDF-1'],{type:'application/pdf'}),
+  options:{...defaults()},rawCopies:'1'
+ });
+ const id=app.s.draft.id;
+ Object.assign(app.s.draft,file('First.pdf'),{attachments:[file('Second.pdf')]});
+ const submit=app.backend.submit.bind(app.backend);
+ const attempts=[];
+ app.backend.submit=async(draft,progress)=>{
+  attempts.push(draft.id);
+  if(attempts.length===1){
+   progress(.5,{phase:'uploaded',index:0,fraction:1});
+   progress(.6,{phase:'uploading',index:1,fraction:.2});
+   throw new Error('Connection interrupted');
+  }
+  return submit(draft,progress);
+ };
+ app.go('request');
+ const confirm=()=>app.onClick({target:document.querySelector('[data-action="confirm"]'),preventDefault(){}});
+ app.review();
+ await confirm();
+ const transfer=document.querySelector('#request-transfer');
+ assert.match(transfer.textContent,/Submission pending confirmation/);
+ assert.match(transfer.querySelector('li:first-child').textContent,/Uploaded/);
+ assert.match(transfer.querySelector('li:last-child').textContent,/Retry needed/);
+ app.review();
+ await confirm();
+ assert.deepEqual(attempts,[id,id]);
+ assert.equal(app.s.submitted.id,id);
+});
+
 test('paper stock is editable and blocks an unavailable size in an existing student draft',async t=>{
  const app=await setup(t);await app.backend.login(true);app.go('settings');
  const folio=document.querySelector('[data-stock="Folio"]');

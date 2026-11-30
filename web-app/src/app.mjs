@@ -1,5 +1,8 @@
 import { MAX_ATTACHMENTS, batchRangeMessage, batchRangesValid, hasPartialRanges, requestOutOfStock, validCopies, validFileOptions } from "./attachment.mjs";
 import { clockMinutes } from "./pickup-schedule.mjs";
+import { catalog, serviceNames } from "./service-catalog.mjs";
+import { RequestTransfer, requestTransferView } from "./request-transfer.mjs";
+import { desktopQueue, queueDocument, queueWorkspaceEnabled, QueuePreview } from "./queue-workspace.mjs";
 import { customPaper, requiresPaperQuote, paperLabel, printScaleLabel } from "./paper.mjs";
 import { addons, MAX_QUOTE } from "./review.mjs";
 import { firebaseConfig } from "./config.mjs";
@@ -28,7 +31,7 @@ class PrintEase {
       session: null, orders: [], settings: defaultShop(), submitted: null, queueStatus: null,
       reviewAvailable: false, paperSizesAvailable: false, printToolsAvailable: false,
       settingsError: null, syncError: null, shopEdit: null,
-      ready: false, cached: false, busy: false, progress: 0, online: navigator.onLine,
+      ready: false, cached: false, busy: false, online: navigator.onLine,
       route: "home", selected: "", filter: "All", search: "",
       auth: { register: false, name: "", email: "", password: "", visible: false },
       draft: freshDraft(), requestError: null, draftWarning: null, fileReading: false,
@@ -40,6 +43,15 @@ class PrintEase {
     this.directory = new ShopDirectory(() => this.render());
     this.inbox = new OrdersInbox(() => this.render());
     this.staff = new StaffManagement(() => this.render());
+    this.queueViews = new Map();
+    this.queuePreview = new QueuePreview();
+    this.queueMedia = window.matchMedia?.(desktopQueue);
+    this.s.queueDesktop = !!this.queueMedia?.matches;
+    this.queueResize = event => {
+      this.s.queueDesktop = event.matches;
+      if (this.s.route === "orders" && this.s.session?.admin) this.render();
+    };
+    this.queueMedia?.addEventListener?.("change", this.queueResize);
     this.baseOrders = [];
     this.retentionTimer = setInterval(() => this.s.online && this.services.runRetention(this.s.settings), 15 * 60000);
     this.deskVisibility = () => {
@@ -107,10 +119,11 @@ class PrintEase {
       const newRole = old?.admin !== snapshot.session?.admin || old?.manageShops !== snapshot.session?.manageShops;
       const newQueueAccess = old?.queueReadOnly !== snapshot.session?.queueReadOnly;
       if (newAccount || newShop || newRole || newQueueAccess) this.history.reset();
-      if (newAccount || newRole || newShop && snapshot.session?.manageShops) {
+      if (newAccount || newRole) this.queueViews.clear();
+      if (newAccount || newRole || newShop && (old?.admin || snapshot.session?.admin)) {
         this.staff.close();
-        this.s.filter = "All";
-        this.s.search = "";
+        const queue = snapshot.session?.admin ? this.queueViews.get(snapshot.session.shopId || "") : null;
+        Object.assign(this.s, { filter: "All", search: "", queueSelection: "", queueFile: 0, ...queue });
       }
       this.baseOrders = snapshot.orders ?? [];
       this.s = { ...this.s, ...snapshot, orders: this.history.combined(this.baseOrders) };
@@ -122,6 +135,7 @@ class PrintEase {
         this.preparation?.abort();
         this.closeModal();
         this.s.draft = freshDraft();
+        this.s.transfer = null;
         this.s.draftWarning = null;
         this.s.requestError = null;
         this.s.submitted = null;
@@ -169,6 +183,7 @@ class PrintEase {
     if (!servicesAvailable(this.s) && ["services", "service-new", "service-detail"].includes(route)) this.s.route = "orders";
     if (this.s.session?.admin && this.s.route === "request") this.s.route = "orders";
     if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(this.s.route)) this.s.route = "orders";
+    this.restoreQueueView();
   }
   canOpenShops() {
     return this.s.shopsAvailable && this.s.session;
@@ -204,6 +219,7 @@ class PrintEase {
     }
     this.s.route = route;
     if (id) this.s.selected = id;
+    this.restoreQueueView();
     history.replaceState(null, "", `#${route}${id ? "/" + encodeURIComponent(id) : ""}`);
     this.render();
     window.scrollTo?.({ top: 0, behavior: "instant" });
@@ -242,12 +258,21 @@ class PrintEase {
     }
     const oldThread = this.root.querySelector(".service-messages");
     const threadScroll = oldThread && oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop > 24 ? oldThread.scrollTop : null;
-    const servicesWereOpen = this.root.querySelector(".shop-services[open]") !== null;
+    const openCatalogs = new Set([...this.root.querySelectorAll(".shop-services[open]")]
+      .map(group => group.querySelector("summary")?.id));
     this.root.innerHTML = s.session ? shell(s, this.page(collectionCard, shopList)) : authView(s);
+    const queue = queueDocument(s);
+    const preview = this.root.querySelector("#queue-preview");
+    if (queue && preview) {
+      const { order, file, index } = queue;
+      const key = JSON.stringify([s.session.uid, s.shopId, order.id, index, file.fileHash, file.options, s.online]);
+      this.queuePreview.sync(preview, key, () => this.backend.bytes(order, index), file.options, s.busy || !s.online);
+    } else this.queuePreview.close();
     const thread = this.root.querySelector(".service-messages");
     if (thread) thread.scrollTop = threadScroll ?? thread.scrollHeight;
-    const services = this.root.querySelector(".shop-services");
-    if (servicesWereOpen && services) services.open = true;
+    for (const group of this.root.querySelectorAll(".shop-services")) {
+      group.open = openCatalogs.has(group.querySelector("summary")?.id);
+    }
     if (id) {
       const node = document.getElementById(id);
       if (node && node !== focused) {
@@ -263,7 +288,6 @@ class PrintEase {
     if (this.s.busy) return;
     const context = scope || (!this.s.session ? "auth" : this.s.route === "request" ? "request" : null);
     this.s.busy = true;
-    this.s.progress = 0;
     if (context === "auth") this.s.auth.error = null;
     if (context === "request") this.s.requestError = null;
     this.render();
@@ -289,6 +313,14 @@ class PrintEase {
     this.toastTimer = setTimeout(() => node.classList.remove("show"), 7500);
   }
   async openOrder(id, shopId = this.s.shopId || "") {
+    if (queueWorkspaceEnabled(this.s) && this.s.orders.some(order => order.id === id)) {
+      this.s.queueSelection = id;
+      this.s.queueFile = 0;
+      this.saveQueueView();
+      this.render();
+      this.root.querySelector("#queue-workspace-title")?.focus({ preventScroll: true });
+      return;
+    }
     if (shopId === (this.s.shopId || "")) return this.go("detail", id);
     if (!this.hasOrdersInbox()) return;
     const uid = this.s.session.uid;
@@ -304,6 +336,17 @@ class PrintEase {
       this.s.orders = this.history.combined(this.baseOrders);
     }
     return this.go("detail", id);
+  }
+
+  saveQueueView() {
+    const { session, route, shopId, filter, search, queueSelection, queueFile } = this.s;
+    if (session?.admin && route === "orders") this.queueViews.set(shopId || "", { filter, search, queueSelection, queueFile });
+  }
+
+  restoreQueueView() {
+    if (this.s.session?.admin && this.s.route === "orders") {
+      Object.assign(this.s, this.queueViews.get(this.s.shopId || ""));
+    }
   }
 
   openStaff(shop) {
@@ -519,8 +562,27 @@ class PrintEase {
         return this.go("orders");
       case "order":
         return this.openOrder(node.dataset.id, node.dataset.shopId);
+      case "queue-open-request": {
+        const selected = queueDocument(this.s);
+        if (selected) return this.go("detail", selected.order.id);
+        return;
+      }
+      case "queue-full-preview": {
+        const selected = queueDocument(this.s);
+        if (selected && !selected.order.documentDeletedAt) {
+          const { order, file, index } = selected;
+          return this.previewPdf(file.fileName, () => this.backend.bytes(order, index), file.options, true);
+        }
+        return;
+      }
+      case "queue-print":
+        if (queueDocument(this.s)) return this.queuePreview.print();
+        return;
+      case "review-price":
+        return this.root.querySelector("#request-price")?.focus();
       case "filter":
         this.s.filter = node.dataset.filter;
+        this.saveQueueView();
         return this.render();
       case "refresh":
         return this.action(() => this.backend.refresh());
@@ -717,6 +779,14 @@ class PrintEase {
     }
     if (!target || target.disabled) return;
     const id = target.id;
+    if (id === "queue-file" && event.type === "change") {
+      const selected = queueDocument(this.s);
+      const index = Number(target.value);
+      if (!selected?.files[index]) return;
+      this.s.queueFile = index;
+      this.saveQueueView();
+      return this.render();
+    }
     if (id === "admin-queue-shop" && event.type === "change") {
       if (this.s.route !== "orders" || !this.s.session?.manageShops) return;
       const shop = listedShops(this.s, this.directory).find(row => (row.id || "nano") === target.value);
@@ -771,6 +841,8 @@ class PrintEase {
     }
     if (id === "order-search") {
       this.s.search = target.value;
+      this.saveQueueView();
+      if (queueWorkspaceEnabled(this.s)) return this.render();
       const list = document.getElementById("orders-list");
       if (list) list.innerHTML = this.hasOrdersInbox() ? inboxOrdersList(this.s, this.inbox) : ordersList(this.s);
       return;
@@ -799,6 +871,25 @@ class PrintEase {
     if (id === "reject-reason") {
       const confirm = document.querySelector('[data-action="reject-confirm"]');
       if (confirm) confirm.disabled = !target.value.trim();
+      return;
+    }
+    if (this.s.route === "settings" && target.dataset.catalogSetting) {
+      if (this.s.mode !== "demo" && !this.s.shopCatalogAvailable) return;
+      const edit = this.s.shopEdit ??= structuredClone(this.s.settings);
+      const id = target.dataset.serviceId;
+      if (target.dataset.catalogSetting === "enabled") {
+        if (target.checked) edit.serviceCatalog = Object.fromEntries(catalog.map(([id]) => [id, 0]));
+        else delete edit.serviceCatalog;
+      } else if (edit.serviceCatalog && serviceNames.has(id)) {
+        if (target.dataset.catalogSetting === "offer") {
+          if (target.checked) edit.serviceCatalog[id] ??= 0;
+          else delete edit.serviceCatalog[id];
+        } else if (Object.hasOwn(edit.serviceCatalog, id)) {
+          edit.serviceCatalog[id] = target.value === "" ? 0 : Number(target.value);
+          return;
+        }
+      }
+      this.render();
       return;
     }
     if (this.s.route === "settings" && target.dataset.stock) {
@@ -1288,26 +1379,38 @@ class PrintEase {
     this.confirm(d.revision ? "Send the corrected request?" : "Ready to send?", "", d.revision ? "Send correction" : "Submit request", async () => {
       if (quotedVersion !== this.s.settings.version) throw new Error("Shop details or rates changed. Review your updated total.");
       await this.saveDraft();
-      const progress = (p, file) => {
-        this.s.progress = p;
-        const bar = document.querySelector(".progress span");
-        if (bar) bar.style.width = Math.round(p * 100) + "%";
-        const label = document.getElementById("progress-text");
-        if (label) label.textContent = p >= 1 ? "Saving your request…" : file ? `File ${file.index + 1} of ${file.total} · ${file.name} · ${Math.round(file.fraction / .97 * 100)}%` : "Preparing files…";
+      const transfer = this.s.transfer = new RequestTransfer(d);
+      const refresh = () => {
+        const section = this.root.querySelector("#request-transfer");
+        if (section && this.s.transfer === transfer) section.innerHTML = requestTransferView(this.s);
       };
-      let request = d;
-      if (files.some(file => slidesPerSide(file.options) > 1)) {
-        const { prepareHandout } = await import("./handout-pdf.mjs");
-        const prepared = [];
-        for (const file of files) prepared.push(await prepareHandout(file));
-        const [first, ...attachments] = prepared;
-        request = { ...first, attachments };
+      const progress = (_, file) => {
+        transfer.update(file);
+        refresh();
+      };
+      refresh();
+      this.root.querySelector("#request-transfer")?.scrollIntoView?.({ block: "start" });
+      try {
+        let request = d;
+        if (files.some(file => slidesPerSide(file.options) > 1)) {
+          const { prepareHandout } = await import("./handout-pdf.mjs");
+          const prepared = [];
+          for (const file of files) prepared.push(await prepareHandout(file));
+          const [first, ...attachments] = prepared;
+          request = { ...first, attachments };
+        }
+        if (d.revision) {
+          await this.backend.reviewOrder(d.revision.id, "revise", d.revision.version, { draft: request, onProgress: progress });
+        } else {
+          await this.backend.submit({ ...request, addons: this.s.reviewAvailable ? d.addons ?? [] : d.addons }, progress);
+        }
+      } catch (error) {
+        transfer.fail();
+        refresh();
+        throw error;
       }
-      if (d.revision) {
-        await this.backend.reviewOrder(d.revision.id, "revise", d.revision.version, { draft: request, onProgress: progress });
-      } else {
-        await this.backend.submit({ ...request, addons: this.s.reviewAvailable ? d.addons ?? [] : d.addons }, progress);
-      }
+      if (this.s.draft !== d) return;
+      this.s.transfer = null;
       await this.clearDraft();
       this.s.submitted = { id: d.revision?.id ?? d.id, revision: !!d.revision };
       this.s.route = "orders";
@@ -1442,6 +1545,8 @@ class PrintEase {
     }
   }
   close() {
+    this.queueMedia?.removeEventListener?.("change", this.queueResize);
+    this.queuePreview.close();
     this.inbox.close();
     this.services.stop();
     this.pickup.stop();

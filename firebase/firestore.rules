@@ -152,7 +152,7 @@ service cloud.firestore {
       allow get: if signedIn() && capability in [
         'print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2',
         'pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1','staff-management-v1','shop-alerts-v1',
-        'admin-queue-v1','staff-delegation-v1','scoped-services-v1'
+        'admin-queue-v1','staff-delegation-v1','scoped-services-v1','shop-catalog-v1'
       ];
     }
     function validOrder(d,orderId) {
@@ -455,13 +455,39 @@ service cloud.firestore {
         && breakdown.pickupAt is int && breakdown.pickupAt > request.time.toMillis()
         && breakdown.pickupAt <= request.time.toMillis() + 15552000000);
     }
+    function serviceKeys() {
+      return ['pvc-id','print-edit','photocopy','bookbind','scan','tarpapel',
+        'school-supplies','laminate','rush-id','vellum-magazine','tarpaulin','brochure-booklet'];
+    }
+    function servicePrice(catalog, id) {
+      let price = catalog.get(id,0);
+      return price is int && price >= 0 && price <= 1000000;
+    }
+    function validServiceCatalog(catalog) {
+      return catalog is map && catalog.keys().hasOnly(serviceKeys())
+        && servicePrice(catalog,'pvc-id')
+        && servicePrice(catalog,'print-edit')
+        && servicePrice(catalog,'photocopy')
+        && servicePrice(catalog,'bookbind')
+        && servicePrice(catalog,'scan')
+        && servicePrice(catalog,'tarpapel')
+        && servicePrice(catalog,'school-supplies')
+        && servicePrice(catalog,'laminate')
+        && servicePrice(catalog,'rush-id')
+        && servicePrice(catalog,'vellum-magazine')
+        && servicePrice(catalog,'tarpaulin')
+        && servicePrice(catalog,'brochure-booklet');
+    }
+    function offersServiceAt(path, serviceId) {
+      return !exists(path) || !get(path).data.keys().hasAny(['serviceCatalog'])
+        || get(path).data.serviceCatalog.keys().hasAny([serviceId]);
+    }
     function validService(d) {
       return d.keys().hasOnly(['ownerId','customerName','service','quantity','details','size',
         'sides','design','designBack','status','quote','pickup','createdAt','updatedAt','version'])
         && d.ownerId == request.auth.uid
         && d.customerName is string && d.customerName.size() >= 1 && d.customerName.size() <= 200
-        && d['service'] in ['pvc-id','print-edit','photocopy','bookbind','scan','tarpapel',
-          'school-supplies','laminate','rush-id','vellum-magazine','tarpaulin','brochure-booklet']
+        && d['service'] in serviceKeys()
         && d.quantity is int && d.quantity >= 1 && d.quantity <= 1000
         && d.details is string && d.details.size() <= 1000
         && d.size is string && d.size.size() <= 120
@@ -494,7 +520,8 @@ service cloud.firestore {
         || participant(resource.data.ownerId));
       allow list: if participant(resource.data.ownerId);
       allow create: if signedIn() && !nanoOperator() && accepting()
-        && id.matches('^service-[a-f0-9-]{36}$') && validService(request.resource.data);
+        && id.matches('^service-[a-f0-9-]{36}$') && validService(request.resource.data)
+        && offersServiceAt(/databases/$(database)/documents/shopSettings/current, request.resource.data['service']);
       allow update: if participant(resource.data.ownerId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','quote','pickup','quoteDetails','updatedAt','version'])
         && request.resource.data.updatedAt == request.time && request.resource.data.version == resource.data.version + 1
@@ -547,7 +574,7 @@ service cloud.firestore {
     }
     function validSettings(d) {
       return d.keys().hasAll(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version'])
-        && d.keys().hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock','archived'])
+        && d.keys().hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock','archived','serviceCatalog'])
         && d.name is string && d.name.size() >= 2 && d.name.size() <= 100
         && d.address is string && d.address.size() >= 2 && d.address.size() <= 300
         && d.pickupHours is string && d.pickupHours.size() >= 2 && d.pickupHours.size() <= 200
@@ -558,6 +585,7 @@ service cloud.firestore {
         && d.get('ratesConfirmed',false) is bool
         && (d.get('pickupSchedule',null) == null || validSchedule(d.pickupSchedule))
         && (!d.keys().hasAny(['paperStock']) || validPaperStock(d.paperStock))
+        && (!d.keys().hasAny(['serviceCatalog']) || validServiceCatalog(d.serviceCatalog))
         && d.acceptingOrders is bool && validRates(d.rates)
         && d.get('archived',false) is bool
         && (!d.get('archived',false) || d.acceptingOrders == false)
@@ -641,7 +669,8 @@ service cloud.firestore {
           && !exists(/databases/$(database)/documents/shopStaff/$(request.auth.uid))
           && get(/databases/$(database)/documents/shops/$(shopId)).data.acceptingOrders == true
           && !get(/databases/$(database)/documents/shops/$(shopId)).data.get('archived',false)
-          && id.matches('^service-[a-f0-9-]{36}$') && validService(request.resource.data);
+          && id.matches('^service-[a-f0-9-]{36}$') && validService(request.resource.data)
+          && offersServiceAt(/databases/$(database)/documents/shops/$(shopId), request.resource.data['service']);
         allow update: if participant()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','quote','pickup','quoteDetails','updatedAt','version'])
           && request.resource.data.updatedAt == request.time && request.resource.data.version == resource.data.version + 1

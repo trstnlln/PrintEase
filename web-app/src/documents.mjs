@@ -22,7 +22,7 @@ export class HostedDocuments {
   // Reuse only a server-confirmed file with the same authenticated scope and hash.
   if (this.request) {
    const prior = await timeout(this.request(url,{method:'HEAD',headers,cache:'no-store'}),8000).catch(()=>null);
-   if (prior?.status === 204) { progress(.97); return stored; }
+   if (prior?.status === 204) { progress(.97, "reused"); return stored; }
   }
   if(this.XHR)await new Promise((resolve,reject)=>{
    const xhr=new this.XHR();xhr.open('PUT',url);xhr.timeout=UPLOAD_TIMEOUT_MS;xhr.setRequestHeader('Authorization',headers.Authorization);xhr.setRequestHeader('Content-Type','application/pdf');

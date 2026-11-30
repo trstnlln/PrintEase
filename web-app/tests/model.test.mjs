@@ -51,10 +51,13 @@ test('quoted papers accept common sizes and bounded custom dimensions',async()=>
 });
 
 test('pickup windows in Philippine time respect the cutoff, weekdays and holiday closures',async()=>{
- const {validateSchedule,nextPickupWindow}=await import('../src/pickup-schedule.mjs');
+ const {validateSchedule,nextPickupWindow,pickupOpen}=await import('../src/pickup-schedule.mjs');
  const schedule={days:[1,2,3,4,5],open:360,close:1320,cutoff:960,closed:'2026-11-24'};
  assert.throws(()=>validateSchedule({...schedule,closed:'2026-02-31'}));
  assert.throws(()=>validateSchedule({...schedule,cutoff:1400}));
  assert.match(nextPickupWindow(schedule,Date.parse('2026-11-23T07:59:00Z')).window,/^Today/);
  assert.match(nextPickupWindow(schedule,Date.parse('2026-11-23T08:00:00Z')).window,/Wed, Nov 25/);
+ assert.equal(pickupOpen(schedule,Date.parse('2026-11-23T08:00:00Z')),true);
+ assert.equal(pickupOpen(schedule,Date.parse('2026-11-23T14:00:00Z')),false);
+ assert.equal(pickupOpen(schedule,Date.parse('2026-11-24T02:00:00Z')),false);
 });
