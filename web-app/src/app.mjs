@@ -253,14 +253,17 @@ class PrintEase {
       case "reload-shops":
         if (this.canOpenShops() && !this.directory.loading) return this.directory.load();
         return;
-      case "assign-nano-staff":
-        if (this.s.route !== "shops" || !this.s.session?.manageShops || !this.s.nanoStaffAvailable) return;
-        return this.openModal(`<form id="assign-nano-staff-form" class="dialog-content stack">
-          <h2>Assign Nano staff</h2>
-          <p>Copy the staff member’s User UID from Firebase Authentication → Users.</p>
+      case "add-shop-staff": {
+        if (this.s.route !== "shops" || !this.s.session?.manageShops) return;
+        const shop = listedShops(this.s, this.directory).find(row => row.id === node.dataset.id);
+        if (!shop || shop.archived || (!shop.id && !this.s.nanoStaffAvailable)) return;
+        return this.openModal(`<form id="add-shop-staff-form" class="dialog-content stack" data-id="${e(shop.id)}">
+          <h2>Add staff to ${e(shop.name)}</h2>
+          <p>Have the staff member sign in to PrintEase once. Copy their User UID from Firebase Authentication → Users.</p>
           <label>Staff Firebase UID<input name="staffUid" maxlength="128" autocapitalize="off" spellcheck="false" required></label>
-          <div class="dialog-actions"><button class="button outline" type="button" data-action="close-modal">Cancel</button><button class="button" type="submit">Assign staff</button></div>
+          <div class="dialog-actions"><button class="button outline" type="button" data-action="close-modal">Cancel</button><button class="button" type="submit">Add staff</button></div>
         </form>`);
+      }
       case "edit-shop": {
         if (this.s.route !== "shops" || !this.s.session?.admin) return;
         const shop = listedShops(this.s, this.directory).find(row => row.id === node.dataset.id);
@@ -767,15 +770,15 @@ class PrintEase {
 
   async onSubmit(event) {
     const serviceForm = event.target;
-    if (serviceForm.id === "assign-nano-staff-form") {
+    if (serviceForm.id === "add-shop-staff-form") {
       event.preventDefault();
-      if (!this.s.session?.manageShops || !this.s.nanoStaffAvailable) return;
+      if (!this.s.session?.manageShops) return;
       const uid = serviceForm.elements.namedItem("staffUid").value.trim();
       if (!uid) return this.toast("Enter the staff member’s Firebase UID.");
       return this.action(async () => {
-        await this.backend.registerNano(uid);
+        await this.backend.assignShopStaff(serviceForm.dataset.id, uid);
         this.closeModal();
-        this.toast("Nano staff assigned. Ask them to sign in again.");
+        this.toast("Staff added. Ask them to sign in again.");
       });
     }
     if (["add-shop-form", "edit-shop-form"].includes(serviceForm.id)) {

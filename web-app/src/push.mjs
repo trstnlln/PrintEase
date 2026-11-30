@@ -1,11 +1,12 @@
 import * as db from './db.mjs';
+import {apiUrl} from './hosting.mjs';
 
 const hash=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),b=>b.toString(16).padStart(2,'0')).join('');
 const keyBytes=value=>Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 export function pushSupported(){return !!(globalThis.isSecureContext&&globalThis.Notification&&navigator.serviceWorker&&globalThis.PushManager);}
 export async function pushRequest(user,path,body,method='POST'){
  if(!user)throw new Error('Sign in to manage pickup alerts.');
- const response=await fetch('/api/push/'+path,{method,headers:{Authorization:'Bearer '+await user.getIdToken(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',signal:AbortSignal.timeout(20000)});
+ const response=await fetch(apiUrl('/api/push/'+path),{method,headers:{Authorization:'Bearer '+await user.getIdToken(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',signal:AbortSignal.timeout(20000)});
  const data=await response.json();if(!response.ok)throw new Error(data.error?.message||'Pickup alerts could not update. Try again.');return data;
 }
 export function pickupAlertMessage(result) {
@@ -42,7 +43,7 @@ export function enablePush(user){
  return (async()=>{
   if(await permission!=='granted')throw new Error('Allow notifications in your browser settings, then try again.');
   if(!user)throw new Error('Sign in before enabling alerts.');
-  const response=await fetch('/api/push/config',{cache:'no-store',signal:AbortSignal.timeout(15000)}),config=await response.json();
+  const response=await fetch(apiUrl('/api/push/config'),{cache:'no-store',signal:AbortSignal.timeout(15000)}),config=await response.json();
   if(!response.ok||!config.enabled)throw new Error('Background alerts are not available yet. Keep PrintEase open for updates.');
   const registration=await navigator.serviceWorker.ready;
   let subscription=await registration.pushManager.getSubscription();

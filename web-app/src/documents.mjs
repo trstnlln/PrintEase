@@ -1,10 +1,10 @@
 import {MAX_BYTES,MAX_FILE_MB,timeout} from './model.mjs';
 import {shopDocumentKey,validShopId} from './shop-scope.mjs';
 import {SHOP_MEDIA_PATH,shopMediaId} from './shop-media.mjs';
+import {externalApiOrigin,FILE_SERVICE_ORIGIN} from './hosting.mjs';
 const UPLOAD_TIMEOUT_MS = 150000;
-export const DOCUMENT_ORIGIN='https://printease-campus.consideratefennel8.chatgpt.site';
 export class HostedDocuments {
- constructor({baseUrl=globalThis.location?.origin||DOCUMENT_ORIGIN,request=globalThis.fetch?.bind(globalThis),xhr=globalThis.XMLHttpRequest}={}){this.baseUrl=baseUrl;this.request=request;this.XHR=xhr;}
+ constructor({baseUrl=externalApiOrigin()||globalThis.location?.origin||FILE_SERVICE_ORIGIN,request=globalThis.fetch?.bind(globalThis),xhr=globalThis.XMLHttpRequest}={}){this.baseUrl=baseUrl;this.request=request;this.XHR=xhr;}
  async headers(user){if(!user)throw new Error('Sign in before sending your PDF.');return {Authorization:'Bearer '+await user.getIdToken()};}
  async response(response){
   if(response.ok)return response;let data;try{data=await response.json();}catch{}

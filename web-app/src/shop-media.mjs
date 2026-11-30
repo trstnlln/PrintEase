@@ -1,4 +1,5 @@
 import { validShopId } from "./shop-scope.mjs";
+import { apiUrl } from "./hosting.mjs";
 
 export const SHOP_PHOTO_MB = 3;
 export const SHOP_PHOTO_BYTES = SHOP_PHOTO_MB * 1024 * 1024;
@@ -21,7 +22,7 @@ export function googleMapsUrl(input) {
 
 export function shopPhotoUrl(shopId, media) {
   return media?.photoVersion
-    ? `${SHOP_MEDIA_PATH}/${shopMediaId(shopId)}?v=${encodeURIComponent(media.photoVersion)}`
+    ? apiUrl(`${SHOP_MEDIA_PATH}/${shopMediaId(shopId)}?v=${encodeURIComponent(media.photoVersion)}`)
     : "";
 }
 

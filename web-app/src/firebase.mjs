@@ -272,28 +272,35 @@ class FirebaseBackend {
       mediaPromise
     ]);
     if (this.session?.manageShops && this.nanoStaffAvailable && !snap.docs.some(record => record.id === NANO_SHOP_ID)) {
-      await this.registerNano();
+      await this.assignShopStaff("");
     }
     const records = snap.docs.filter(record => record.id !== NANO_SHOP_ID);
     return [entry("", nano.exists() ? nano.data() : defaultShop(), media), ...records.map(record => entry(record.id, record.data(), media))];
   }
-  async registerNano(staffUid = "") {
+  async assignShopStaff(shopId, staffUid = "") {
     online();
-    if (!this.session?.manageShops || !this.nanoStaffAvailable) {
-      throw new Error("The latest Firestore rules and a PrintEase admin are required.");
+    if (!this.session?.manageShops || !this.shopsAvailable) throw new Error("Only a PrintEase admin can add shop staff.");
+    if (!shopId && !this.nanoStaffAvailable) throw new Error("Publish the latest Firestore rules before adding Nano staff.");
+    if (shopId && !validShopId(shopId)) throw new Error("Choose a printing shop.");
+    if ((shopId || staffUid) && (!/^[A-Za-z0-9_-]{1,128}$/.test(staffUid) || staffUid === this.session.uid)) {
+      throw new Error("Enter the Firebase UID of a separate staff account.");
     }
-    if (staffUid && (!/^[A-Za-z0-9_-]{1,128}$/.test(staffUid) || staffUid === this.session.uid)) {
-      throw new Error("Enter the Firebase UID of a separate Nano staff account.");
-    }
-    const shop = doc(this.db, "shops", NANO_SHOP_ID);
+    const assignedShopId = shopId || NANO_SHOP_ID;
+    const shop = doc(this.db, "shops", assignedShopId);
     const staff = staffUid ? doc(this.db, "shopStaff", staffUid) : null;
     await timeout(runTransaction(this.db, async tx => {
-      const [existing, assignment] = await Promise.all([tx.get(shop), staff ? tx.get(staff) : null]);
-      if (assignment?.exists() && assignment.data().shopId !== NANO_SHOP_ID) {
+      const [existing, assignment, legacySettings] = await Promise.all([
+        tx.get(shop), staff ? tx.get(staff) : null, shopId ? null : tx.get(doc(this.db, ...shopSettingsPath("")))
+      ]);
+      const profile = shopId ? existing : legacySettings;
+      if ((shopId && !existing.exists()) || (staff && profile.data()?.archived)) {
+        throw new Error("This shop is no longer available.");
+      }
+      if (assignment?.exists() && assignment.data().shopId !== assignedShopId) {
         throw new Error("This account is assigned to another shop.");
       }
       if (!existing.exists()) tx.set(shop, { name: defaultShop().name });
-      if (staff && !assignment.exists()) tx.set(staff, { shopId: NANO_SHOP_ID });
+      if (staff && !assignment.exists()) tx.set(staff, { shopId: assignedShopId });
     }));
   }
   async selectShop(shopId) {

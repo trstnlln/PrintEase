@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createWorker} from '../worker/index.mjs';
 import {samplePDF} from '../src/demo.mjs';
 import {MemoryBucket} from './fixtures/memory-bucket.mjs';
+import {FILE_SERVICE_ORIGIN, FIREBASE_HOSTING_ORIGINS, apiUrl} from '../src/hosting.mjs';
 const SITE='https://test.printease.example',projectId='demo-printease';
 const token=(uid,extra={})=>btoa(JSON.stringify({alg:'RS256'}))+'.'+btoa(JSON.stringify({sub:uid,aud:projectId,iss:`https://securetoken.google.com/${projectId}`,exp:9999999999,...extra}))+'.signature';
 async function setup(){
@@ -86,6 +87,29 @@ test('public status does not expose PDFs and cross-origin access is rejected',as
  const s=await setup();
  const status=await s.worker.fetch(new Request(SITE+'/api/status'),{});assert.deepEqual(await status.json(),{ready:false,documentStore:'hosted',maxBytes:15*1024*1024});
  assert.equal((await s.call('/api/uploads/'+s.hash,{headers:{Origin:'https://another.example'}})).status,403);
+});
+
+test('Firebase Hosting uses the private file service and can preflight authenticated requests',async()=>{
+ const s=await setup();
+ assert.equal(apiUrl('/api/push/config',FILE_SERVICE_ORIGIN),'/api/push/config');
+ for (const origin of FIREBASE_HOSTING_ORIGINS) {
+  const path='/api/uploads/'+s.hash;
+  assert.equal(apiUrl(path,origin),FILE_SERVICE_ORIGIN+path);
+  const headers={Origin:origin};
+  const preflight=await s.call(path,{method:'OPTIONS',jwt:null,headers:{
+   ...headers,'Access-Control-Request-Method':'PUT','Access-Control-Request-Headers':'authorization,content-type'
+  }});
+  assert.equal(preflight.status,204);
+  assert.equal(preflight.headers.get('Access-Control-Allow-Origin'),origin);
+  assert.match(preflight.headers.get('Access-Control-Allow-Headers'),/Authorization/i);
+  assert.equal((await s.call(path,{jwt:null,headers})).status,401);
+  const upload=await s.call(path,{method:'PUT',body:s.bytes,headers});
+  assert.equal(upload.status,200);
+  assert.equal(upload.headers.get('Access-Control-Allow-Origin'),origin);
+  const download=await s.call(path,{headers});
+  assert.deepEqual(new Uint8Array(await download.arrayBuffer()),s.bytes);
+  assert.equal(download.headers.get('Cache-Control'),'private, no-store');
+ }
 });
 
 test('an interrupted batch skips private PDFs the server already received',async()=>{

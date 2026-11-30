@@ -156,8 +156,8 @@ function shopTile(state, shop, disabled) {
     <div class="shop-list-actions">
       ${mapUrl ? `<a class="button outline" href="${e(mapUrl)}" target="_blank" rel="noopener noreferrer">${icon("location")} View map</a>` : ""}
       ${canEdit && !shop.archived ? `<button class="button outline" data-action="edit-shop" data-id="${e(shop.id)}" ${disabled}>Edit details</button>` : ""}
-      ${state.session.manageShops && state.nanoStaffAvailable && shop.id === "" && !shop.archived
-        ? `<button class="button outline" data-action="assign-nano-staff" ${disabled}>Assign staff</button>` : ""}
+      ${state.session.manageShops && (shop.id || state.nanoStaffAvailable) && !shop.archived
+        ? `<button class="button outline" data-action="add-shop-staff" data-id="${e(shop.id)}" ${disabled}>Add staff</button>` : ""}
       ${state.session.manageShops && state.shopArchiveAvailable && !shop.archived ? `<button class="button outline" data-action="delete-shop" data-id="${e(shop.id)}" ${disabled}>Delete shop</button>` : ""}
       ${selectShopAction(state, shop, disabled)}
     </div>

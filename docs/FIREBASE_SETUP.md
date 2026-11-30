@@ -56,7 +56,7 @@ The current rules enable **Account → Manage printing shops** in the live websi
 
 PrintEase admins can add shops, edit their details and delete them from the active list. Shop staff can edit their assigned shop using **Account → Your shop details → Edit details**. Deleting a shop pauses new requests and keeps previous orders available under **Past shops**. Publish the current rules to enable deletion and restrict shop access for staff.
 
-After publishing the current rules, open **Account → Manage printing shops** as a PrintEase admin to register Nano as `shops/nano`. Use **Assign staff** on Nano's card with the staff member's Firebase UID. The app saves `shopStaff/<uid>` with `shopId` set to `nano` and opens the existing Nano queue for that staff member after sign-in.
+After publishing the current rules, open **Account → Manage printing shops** as a PrintEase admin to register Nano as `shops/nano`. Use **Add staff** on a shop's card with the staff member's Firebase UID. Repeat for each staff member. Each account gets its own `shopStaff/<uid>` assignment and opens the same shop queue when they sign in.
 
 The orders list needs this collection-scope composite index on `orders`:
 

@@ -106,12 +106,12 @@ test('only the platform administrator can add shops and customers can choose a s
  await click('[data-action="open-shops"]');
  await new Promise(resolve=>setTimeout(resolve,0));
  let assignedStaff;
- app.backend.registerNano=async uid=>{assignedStaff=uid;};
- await click('[data-action="assign-nano-staff"]');
- const assignment=document.getElementById('assign-nano-staff-form');
+ app.backend.assignShopStaff=async(shopId,uid)=>{assignedStaff=[shopId,uid];};
+ await click('[data-action="add-shop-staff"]');
+ const assignment=document.getElementById('add-shop-staff-form');
  assignment.elements.namedItem('staffUid').value='nano-staff-uid';
  await app.onSubmit({target:assignment,preventDefault(){}});
- assert.equal(assignedStaff,'nano-staff-uid');
+ assert.deepEqual(assignedStaff,['','nano-staff-uid']);
  const form = document.getElementById('add-shop-form');
  assert.ok(form);
  for (const [name,value] of Object.entries({name:'Rehearsal Shop',address:'Pickup near campus',pickupHours:'8 AM–5 PM',staffUid:'print-staff-uid'})) {
@@ -122,11 +122,20 @@ test('only the platform administrator can add shops and customers can choose a s
  await app.onSubmit({target:form,preventDefault(){}});
  assert.equal(rows.length,1);
  assert.match(document.body.textContent,/Rehearsal Shop/);
+ const staffButton=`[data-action="add-shop-staff"][data-id="${rows[0].id}"]`;
+ for (const uid of ['first-staff','second-staff']) {
+  await click(staffButton);
+  const form=document.getElementById('add-shop-staff-form');
+  assert.match(form.textContent,/Rehearsal Shop/);
+  form.elements.namedItem('staffUid').value=uid;
+  await app.onSubmit({target:form,preventDefault(){}});
+  assert.deepEqual(assignedStaff,[rows[0].id,uid]);
+ }
  await app.backend.login(false);
  app.go('shops');
  await new Promise(resolve=>setTimeout(resolve,0));
  assert.equal(document.getElementById('add-shop-form'),null);
- assert.equal(document.querySelector('[data-action="assign-nano-staff"]'),null);
+ assert.equal(document.querySelector('[data-action="add-shop-staff"]'),null);
  app.backend.selectShop = async id => { assert.equal(id, rows[0].id); app.s.shopId = id; app.s.settings = rows[0]; };
  await click('[data-action="select-shop"]');
  assert.equal(app.s.route,'home');

@@ -161,15 +161,19 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
    await until(()=>state.session?.email===email);
    return state.session.uid;
  }
- const staffA='web-staff-a@example.com', staffB='web-staff-b@example.com';
+ const staffA='web-staff-a@example.com', staffB='web-staff-b@example.com', staffA2='web-staff-a2@example.com';
  const uidA=await registerStaff(staffA,'Shop A Staff');
  const uidB=await registerStaff(staffB,'Shop B Staff');
+ const uidA2=await registerStaff(staffA2,'Second Shop A Staff');
  const shopA=crypto.randomUUID(),shopB=crypto.randomUUID();
  const profile={...defaultShop(),address:'Demo location near BSU',contactEmail:'',version:0};
  await backend.signOut();await backend.email('web-admin'+suffix,'test-password-123');
  await until(()=>state.session?.manageShops&&state.shopsAvailable);
  await backend.createShop(shopA,{...profile,name:'Rehearsal Shop A',rates:{bw:3,color:12,legalExtra:1}},uidA);
  await backend.createShop(shopB,{...profile,name:'Rehearsal Shop B',rates:{bw:5,color:14,legalExtra:1}},uidB);
+ await backend.assignShopStaff(shopA,uidA2);
+ await backend.assignShopStaff(shopA,uidA2);
+ await assert.rejects(backend.assignShopStaff(shopB,uidA2),/assigned to another shop/);
  assert.deepEqual((await backend.shops()).filter(shop=>shop.id).map(shop=>shop.name),['Rehearsal Shop A','Rehearsal Shop B']);
  await assert.rejects(backend.createShop(crypto.randomUUID(),{...profile,name:'Conflicting shop'},uidA),/already manages a shop/);
  await backend.signOut();await backend.email('web-student'+suffix,'test-password-123');
@@ -205,6 +209,10 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  assert.equal((await getDocsFromServer(scopedMessages(shopA))).size,0);
  await backend.transition(sharedId,'Accepted');
  await until(()=>scopedOrder()?.queue===1&&state.queueStatus?.waiting===1);
+ await enterStaff(staffA2,shopA);
+ assert.equal(scopedOrder().queue,1);
+ assert.deepEqual(await backend.bytes(scopedOrder()),bytes);
+ await assert.rejects(backend.assignShopStaff(shopA,uidB),/Only a PrintEase admin/);
  await enterStaff(staffB,shopB);
  assert.equal(scopedOrder().status,'Pending');
  assert.equal((await getDocsFromServer(scopedMessages(shopB))).docs[0].data().text,'Only Shop B should see this.');
@@ -282,9 +290,9 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  const catalog=await backend.shops();
  assert.equal(catalog.filter(shop=>shop.name==='Nano Print Alangilan').length,1);
  assert.equal((await getDocFromServer(doc(backend.db,'shops','nano'))).data().name,'Nano Print Alangilan');
- await assert.rejects(backend.registerNano(uidB),/assigned to another shop/);
- await backend.registerNano(nanoUid);
- await backend.registerNano(nanoUid);
+ await assert.rejects(backend.assignShopStaff('',uidB),/assigned to another shop/);
+ await backend.assignShopStaff('',nanoUid);
+ await backend.assignShopStaff('',nanoUid);
  await backend.signOut();await backend.email(nanoEmail,'test-password-123');
  await until(()=>state.session?.admin&&state.orders.some(order=>order.id===draft.id));
  assert.equal(state.session.manageShops,false);

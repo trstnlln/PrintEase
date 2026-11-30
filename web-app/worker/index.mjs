@@ -4,14 +4,15 @@ import {MAX_BYTES as LIMIT, MAX_FILE_MB} from '../src/model.mjs';
 import {NANO_SHOP_ID,shopDocumentKey,shopPath} from '../src/shop-scope.mjs';
 import {SHOP_MEDIA_PATH} from '../src/shop-media.mjs';
 import {shopMediaApi} from './shop-media.mjs';
-const SITE='https://printease-campus.consideratefennel8.chatgpt.site';
+import {FILE_SERVICE_ORIGIN,FIREBASE_HOSTING_ORIGINS} from '../src/hosting.mjs';
 class HttpError extends Error{constructor(status,code,message){super(message);this.status=status;this.code=code;}}
 const fail=(status,code,message)=>{throw new HttpError(status,code,message);};
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 function decodeClaims(token){try{const part=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part),c=>c.charCodeAt(0))));}catch{fail(401,'auth/invalid-session','Sign in again to continue.');}}
 
 // Injectable endpoints are used only by tests. The published entrypoint uses the fixed project configuration.
-export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfig.projectId,apiKey=firebaseConfig.apiKey,identityBase='https://identitytoolkit.googleapis.com/v1',firestoreBase='https://firestore.googleapis.com/v1',origin=SITE,now=()=>Date.now()}={}){
+export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfig.projectId,apiKey=firebaseConfig.apiKey,identityBase='https://identitytoolkit.googleapis.com/v1',firestoreBase='https://firestore.googleapis.com/v1',origin=FILE_SERVICE_ORIGIN,now=()=>Date.now()}={}){
+ const allowedOrigins=new Set([origin,...FIREBASE_HOSTING_ORIGINS]);
  async function requestJson(url,init={}){
   let response;try{response=await fetchImpl(url,{...init,signal:AbortSignal.timeout(20000)});}catch{fail(503,'document/service-unavailable','The document service is unavailable. Keep your draft and try again.');}
   let data;try{data=await response.json();}catch{data={};}return {response,data};
@@ -319,10 +320,11 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   const url=new URL(request.url),path=url.pathname;
   if(path.startsWith('/api/')){
    const incoming=request.headers.get('Origin');
-   if(incoming&&incoming!==origin)return json({error:{code:'document/origin-denied',message:'This website cannot access PrintEase documents.'}},403);
-   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET, HEAD, PUT, POST, DELETE, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type','Vary':'Origin'}});
+   if(incoming&&!allowedOrigins.has(incoming))return json({error:{code:'document/origin-denied',message:'This website cannot access PrintEase documents.'}},403);
+   const allowedOrigin=incoming||origin;
+   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'GET, HEAD, PUT, POST, DELETE, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type','Vary':'Origin'}});
    let response;try{response=await api(request,env,path);}catch(error){response=json({error:{code:error instanceof HttpError?error.code:'document/service-unavailable',message:error instanceof HttpError?error.message:'The document service could not finish. Keep your draft and try again.'}},error instanceof HttpError?error.status:503);}
-   response.headers.set('Access-Control-Allow-Origin',origin);response.headers.set('Vary','Origin');return response;
+   response.headers.set('Access-Control-Allow-Origin',allowedOrigin);response.headers.set('Vary','Origin');return response;
   }
   if(!['GET','HEAD'].includes(request.method))return new Response('Method not allowed',{status:405});
   const asset=assets[path==='/'?'/index.html':path];if(!asset)return new Response('Not found',{status:404});

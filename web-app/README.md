@@ -53,7 +53,22 @@ node scripts/verify-build.mjs
 
 The build outputs public assets plus the self-contained Worker at `dist/server/index.js`. `.openai/hosting.json` declares the managed R2 binding named `BUCKET`; the runtime provisions it during Sites deployment. Publish the complete `dist/` and hosting manifest through the existing Sites project. A GitHub push alone does not update the live website.
 
-After deployment, confirm `/api/status` returns `"ready": true`, then verify sign-in, PDF upload, order creation and private download with a real account. A successful build is not evidence of a successful live deployment.
+### Firebase Hosting
+
+Deploy the web frontend to `printease-ce44e.web.app`. The Firebase build uses the existing private file Worker for PDFs, shop photos and alerts, including existing files. Deploy the current Worker first so it accepts requests from the two Firebase Hosting domains. The Worker still checks Firebase ID tokens on private requests. The Firebase deploy publishes the public assets and excludes the Worker bundle.
+
+From the repository root, with a Firebase project account that can deploy Hosting:
+
+```sh
+npm ci
+npm ci --prefix web-app
+npx firebase login
+npm run deploy:hosting
+```
+
+Confirm `printease-ce44e.web.app` is in Firebase Authentication → Settings → Authorized domains. Open the new address and sign in. Test a sample PDF submission, staff preview, and shop photo. Drafts, browser sessions, Home screen icons, and device alert permissions are stored per website address. Open the old address to finish any drafts saved there, then sign in and enable alerts at the new address.
+
+After deployment, confirm `/api/status` on the file service returns `"ready": true`, then verify sign-in, PDF upload, order creation and private download with a real account.
 
 PDF.js, its worker and their license are bundled locally. The service worker caches only public application assets; `/api/` requests and private document bytes are never cached. Local per-account drafts use IndexedDB with a memory fallback when Safari cannot save them.
 
