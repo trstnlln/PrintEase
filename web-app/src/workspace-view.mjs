@@ -73,6 +73,12 @@ function accountView(s) {
     ${avatar(s.session, true)}<div><h2>${e(s.session.name)}</h2>
       <p class="muted text-wrap">${e(s.session.email)}</p></div>
     ${role ? `<span class="badge account-role">${role}</span>` : ""}
+    ${s.mode === "live" ? `<details class="account-id">
+      <summary>PrintEase Account ID</summary>
+      <p class="small">Share this ID with the shop when they add you as staff.</p>
+      <code>${e(s.session.uid)}</code>
+      ${button("Copy ID", "copy-account-id", { cls: "outline" })}
+    </details>` : ""}
     ${s.shopsAvailable && s.session.admin && !canManage
       ? button("Your shop details", "open-shops", { cls: "outline", icon: "store" }) : ""}
     ${button("Sign out", "sign-out", { cls: "outline", icon: "logout", disabled: s.busy })}

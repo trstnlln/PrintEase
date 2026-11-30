@@ -9,7 +9,7 @@ import { getStorage, ref, getBytes } from "firebase/storage";
 import { dayKey, canTransition, makeOrder, online, timeout, MAX_BYTES, validateOptions, defaultShop, validateShop, queueStatus, sameOptions, validPickupTime } from "./model.mjs";
 import { NANO_SHOP_ID, shopPath, shopSettingsPath, validShopId } from "./shop-scope.mjs";
 import { shopMediaId } from "./shop-media.mjs";
-import { changeStaffShop, staffForShop } from "./staff-access.mjs";
+import { addShopColleague, changeStaffShop, staffForShop } from "./staff-access.mjs";
 class FirebaseBackend {
   constructor(config, change, documents = new HostedDocuments()) {
     this.documents = documents;
@@ -30,6 +30,8 @@ class FirebaseBackend {
     this.shopArchiveAvailable = false;
     this.nanoStaffAvailable = false;
     this.staffManagementAvailable = false;
+    this.staffDelegationAvailable = false;
+    this.adminQueueAvailable = false;
     this.shopAlertsAvailable = false;
     this.settingsError = null;
     this.queueStatus = null;
@@ -64,6 +66,8 @@ class FirebaseBackend {
       this.shopArchiveAvailable = false;
       this.nanoStaffAvailable = false;
       this.staffManagementAvailable = false;
+      this.staffDelegationAvailable = false;
+      this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
@@ -85,6 +89,8 @@ class FirebaseBackend {
       this.shopArchiveAvailable = false;
       this.nanoStaffAvailable = false;
       this.staffManagementAvailable = false;
+      this.staffDelegationAvailable = false;
+      this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
       this.queueStatus = null;
       this.settingsError = null;
@@ -109,14 +115,16 @@ class FirebaseBackend {
         .then(() => true, () => false);
       const [
         shopsAvailable, staffId, canArchive, nanoStaffAvailable,
-        staffManagementAvailable, shopAlertsAvailable
+        staffManagementAvailable, shopAlertsAvailable, adminQueueAvailable, staffDelegationAvailable
       ] = await Promise.all([
         capability("multi-shop-v1"),
         timeout(getDocFromServer(assignmentRef), 6000).then(snap => snap.data()?.shopId, () => ""),
         manageShops && capability("shop-admin-v2"),
         capability("nano-staff-v1"),
         capability("staff-management-v1"),
-        capability("shop-alerts-v1")
+        capability("shop-alerts-v1"),
+        manageShops && capability("admin-queue-v1"),
+        capability("staff-delegation-v1")
       ]);
       if (generation !== this.generation) return;
       const assignedNano = shopsAvailable && nanoStaffAvailable && staffId === NANO_SHOP_ID
@@ -127,8 +135,15 @@ class FirebaseBackend {
       let preferredShop;
       try { preferredShop = globalThis.localStorage?.getItem("pe_shop_" + user.uid); } catch {}
       preferredShop = selectedShop ?? preferredShop;
-      const shopId = assignedShop || (shopsAvailable && !isAdmin && validShopId(preferredShop) ? preferredShop : "");
-      if (!same || previous.session.admin !== isAdmin || previous.session.shopId !== shopId) {
+      let adminShop = this.adminQueueSelection?.uid === user.uid ? this.adminQueueSelection.shopId : null;
+      if (adminShop === null) try { adminShop = globalThis.localStorage?.getItem("pe_admin_queue_" + user.uid) ?? null; } catch {}
+      const usableAdminShop = adminShop === "" || validShopId(adminShop) && (adminQueueAvailable || adminShop === assignedShop);
+      const shopId = manageShops && shopsAvailable
+        ? usableAdminShop ? adminShop : assignedShop
+        : assignedShop || (shopsAvailable && !isAdmin && validShopId(preferredShop) ? preferredShop : "");
+      const queueReadOnly = manageShops && !!shopId && shopId !== assignedShop;
+      if (!same || previous.session.admin !== isAdmin || previous.session.shopId !== shopId ||
+          previous.session.queueReadOnly !== queueReadOnly) {
         this.orders = [];
         this.queueStatus = null;
         this.settings = shopId ? { ...defaultShop(), name: "Selected print shop", address: "Loading pickup details…", pickupHours: "Loading…", contactEmail: "", acceptingOrders: false } : defaultShop();
@@ -141,6 +156,8 @@ class FirebaseBackend {
       this.shopArchiveAvailable = canArchive;
       this.nanoStaffAvailable = nanoStaffAvailable;
       this.staffManagementAvailable = staffManagementAvailable;
+      this.staffDelegationAvailable = staffDelegationAvailable;
+      this.adminQueueAvailable = adminQueueAvailable;
       this.shopAlertsAvailable = shopAlertsAvailable;
       this.session = {
         uid: user.uid,
@@ -148,6 +165,8 @@ class FirebaseBackend {
         email: user.email,
         admin: isAdmin,
         manageShops,
+        assignedShop,
+        queueReadOnly,
         shopId,
         photoUrl: user.photoURL || null,
         provider: user.providerData?.some((p) => p.providerId === "google.com") ? "google" : "email"
@@ -177,7 +196,7 @@ class FirebaseBackend {
           this.emit();
         }
       }).catch(() => {});
-      this.bindQueue(generation, isAdmin);
+      this.bindQueue(generation, isAdmin && !queueReadOnly);
       this.unSettings = onSnapshot(doc(this.db, ...shopSettingsPath(shopId)), { includeMetadataChanges: true }, (snapshot) => {
         if (generation !== this.generation) return;
         try {
@@ -260,6 +279,8 @@ class FirebaseBackend {
       shopArchiveAvailable: this.shopArchiveAvailable,
       nanoStaffAvailable: this.nanoStaffAvailable,
       staffManagementAvailable: this.staffManagementAvailable,
+      staffDelegationAvailable: this.staffDelegationAvailable,
+      adminQueueAvailable: this.adminQueueAvailable,
       shopAlertsAvailable: this.shopAlertsAvailable,
       orders: this.orders,
       ready: true,
@@ -330,14 +351,15 @@ class FirebaseBackend {
   }
   async assignShopStaff(shopId, staffUid = "", staffName = "") {
     online();
-    if (!this.session?.manageShops || !this.shopsAvailable) throw new Error("Only a PrintEase admin can add shop staff.");
+    const name = staffName.trim();
+    if (name.length > 100) throw new Error("Use up to 100 characters for the staff name.");
+    if (!this.session?.manageShops) return addShopColleague(this, shopId, staffUid, name);
+    if (!this.shopsAvailable) throw new Error("The shop directory is unavailable.");
     if (!shopId && !this.nanoStaffAvailable) throw new Error("Publish the latest Firestore rules before adding Nano staff.");
     if (shopId && !validShopId(shopId)) throw new Error("Choose a printing shop.");
     if ((shopId || staffUid) && (!/^[A-Za-z0-9_-]{1,128}$/.test(staffUid) || staffUid === this.session.uid)) {
       throw new Error("Enter the Firebase UID of a separate staff account.");
     }
-    const name = staffName.trim();
-    if (name.length > 100) throw new Error("Use up to 100 characters for the staff name.");
     const assignedShopId = shopId || NANO_SHOP_ID;
     const shop = doc(this.db, "shops", assignedShopId);
     const staff = staffUid ? doc(this.db, "shopStaff", staffUid) : null;
@@ -364,6 +386,30 @@ class FirebaseBackend {
   }
   changeStaffShop(uid, fromShop, toShop) {
     return changeStaffShop(this, uid, fromShop, toShop);
+  }
+  async selectAdminQueue(shopId) {
+    online();
+    const session = this.session;
+    if (!session?.manageShops || !this.shopsAvailable || (shopId && !validShopId(shopId))) {
+      throw new Error("Only a PrintEase admin can switch queues.");
+    }
+    if (shopId === this.shopId) return;
+    if (shopId && shopId !== session.assignedShop && !this.adminQueueAvailable) {
+      throw new Error("Publish the latest Firestore rules to open this shop’s queue.");
+    }
+    if (shopId && !(await timeout(getDocFromServer(doc(this.db, "shops", shopId)))).exists()) {
+      throw new Error("This shop is unavailable.");
+    }
+    const user = this.auth.currentUser;
+    if (session.uid !== this.session?.uid || session.uid !== user?.uid) throw new Error("Sign in again to switch queues.");
+    const previous = this.adminQueueSelection;
+    this.adminQueueSelection = { uid: session.uid, shopId };
+    await this.bind(user);
+    if (this.session?.uid !== session.uid || this.shopId !== shopId) {
+      this.adminQueueSelection = previous;
+      throw new Error("The queue could not be opened. Check your connection and try again.");
+    }
+    try { globalThis.localStorage?.setItem("pe_admin_queue_" + session.uid, shopId); } catch {}
   }
   async selectShop(shopId) {
     online();

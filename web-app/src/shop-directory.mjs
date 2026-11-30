@@ -2,7 +2,7 @@ import { defaultShop, errorMessage, escapeHtml as e, validateShop } from "./mode
 import { googleMapsUrl, SHOP_PHOTO_MB, shopMediaForm, shopPhotoUrl } from "./shop-media.mjs";
 import { icon } from "./ui.mjs";
 import { shopCard } from "./shop-card.mjs";
-import { staffManagementView } from "./staff-management.mjs";
+import { canManageStaff, staffManagementView } from "./staff-management.mjs";
 
 const fields = [
   ["name", "Shop name", 100],
@@ -159,9 +159,10 @@ function shopTile(state, shop, disabled) {
     <div class="shop-list-actions">
       ${mapUrl ? `<a class="button outline" href="${e(mapUrl)}" target="_blank" rel="noopener noreferrer">${icon("location")} View map</a>` : ""}
       ${canEdit && !shop.archived ? `<button class="button outline" data-action="edit-shop" data-id="${e(shop.id)}" ${disabled}>Edit details</button>` : ""}
-      ${state.session.manageShops && (shop.id || state.nanoStaffAvailable) && (!shop.archived || state.staffManagementAvailable)
-        ? `<button class="button outline" data-action="${state.staffManagementAvailable ? "manage-staff" : "add-shop-staff"}"
-          data-id="${e(shop.id)}" ${disabled}>${state.staffManagementAvailable ? "Manage staff" : "Add staff"}</button>` : ""}
+      ${canManageStaff(state, shop.id) ? `<button class="button outline" data-action="manage-staff"
+        data-id="${e(shop.id)}" ${disabled}>Manage staff</button>` :
+        state.session.manageShops && (shop.id || state.nanoStaffAvailable) && !shop.archived ?
+          `<button class="button outline" data-action="add-shop-staff" data-id="${e(shop.id)}" ${disabled}>Add staff</button>` : ""}
       ${state.session.manageShops && state.shopArchiveAvailable && !shop.archived ? `<button class="button outline" data-action="delete-shop" data-id="${e(shop.id)}" ${disabled}>Delete shop</button>` : ""}
       ${selectShopAction(state, shop, disabled)}
     </div>
@@ -226,4 +227,24 @@ export function directoryView(state, directory, staff) {
       ${archived.length ? `<section class="stack"><h2>Past shops</h2><div class="grid shop-list">${renderShops(archived)}</div></section>` : ""}
       ${manager && !directory.editor ? shopForm(directory.form, disabled) : ""}
     </div>`;
+}
+
+export function queueShopPicker(state, directory) {
+  if (!state.session.manageShops || !state.shopsAvailable || state.route !== "orders") return "";
+  const shops = listedShops(state, directory);
+  const disabled = state.busy || !state.online ? "disabled" : "";
+  const options = shops.map(shop => {
+    const selected = shop.id === (state.shopId || "");
+    const available = state.adminQueueAvailable || !shop.id || selected || shop.id === state.session.assignedShop;
+    return `<option value="${e(shop.id || "nano")}" ${selected ? "selected" : ""} ${available ? "" : "disabled"}>
+      ${e(shop.name)}${shop.archived ? " (archived)" : ""}</option>`;
+  }).join("");
+  return `<section class="queue-shop-picker">
+    <label for="admin-queue-shop">Printing shop</label>
+    <select id="admin-queue-shop" ${disabled}>${options}</select>
+    ${directoryStatus(directory, disabled)}
+    ${state.session.queueReadOnly ? '<p class="small">View-only queue. Assigned staff can process these requests.</p>' : ""}
+    ${!state.adminQueueAvailable && shops.some(shop => shop.id && shop.id !== state.session.assignedShop)
+      ? '<p class="small">Publish the latest Firestore rules to open the remaining queues.</p>' : ""}
+  </section>`;
 }

@@ -78,7 +78,7 @@ export class ServiceDesk {
     this.reads = new Map();
     const stops = [];
     this.stopAccount = () => stops.forEach(stop => stop());
-    if (!session || !backend?.db && state.mode !== "demo" || state.shopId && !this.scopedAlerts) return;
+    if (!session || session.queueReadOnly || !backend?.db && state.mode !== "demo" || state.shopId && !this.scopedAlerts) return;
     const apply = fn => value => {
       if (key !== this.accountKey) return;
       fn(value);

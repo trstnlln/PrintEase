@@ -1,4 +1,4 @@
-import { collection, doc, getDocsFromServer, query, runTransaction, where } from "firebase/firestore";
+import { collection, doc, getDocsFromServer, query, runTransaction, setDoc, where } from "firebase/firestore";
 import { online, timeout } from "./model.mjs";
 import { NANO_SHOP_ID, shopSettingsPath, validShopId } from "./shop-scope.mjs";
 
@@ -17,9 +17,11 @@ export async function changeStaffShop(backend, uid, fromShop, toShop = null) {
   requireManager(backend, fromShop);
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) throw new Error("Choose a staff account.");
   if (toShop !== null) {
+    if (!backend.session.manageShops) throw new Error("Only a PrintEase admin can transfer staff.");
     requireManager(backend, toShop);
     if (toShop === fromShop) throw new Error("Choose a different printing shop.");
   }
+  if (uid === backend.session.uid && !backend.session.manageShops) throw new Error("Ask a PrintEase admin to remove your own access.");
   const db = backend.db;
   const ref = doc(db, "shopStaff", uid);
   await timeout(runTransaction(db, async tx => {
@@ -38,9 +40,24 @@ export async function changeStaffShop(backend, uid, fromShop, toShop = null) {
   }));
 }
 
-function requireManager(backend, shopId) {
-  if (!backend.session?.manageShops || !backend.staffManagementAvailable) {
-    throw new Error("Staff management requires the latest Firestore rules and a PrintEase admin.");
+export async function addShopColleague(backend, shopId, uid, name) {
+  requireManager(backend, shopId);
+  if (!uid || uid === backend.session.uid || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+    throw new Error("Enter another staff member’s PrintEase Account ID.");
   }
+  const ref = doc(backend.db, "shopStaff", uid);
+  try {
+    await timeout(setDoc(ref, { shopId: assignmentId(shopId), ...(name ? { name } : {}) }));
+  } catch (error) {
+    if (error.code === "permission-denied") throw new Error("This account could not be added. Check the Account ID or ask your PrintEase admin.");
+    throw error;
+  }
+}
+
+function requireManager(backend, shopId) {
+  const session = backend.session;
+  const admin = session?.manageShops && backend.staffManagementAvailable;
+  const staff = backend.staffDelegationAvailable && session?.admin && session.shopId === shopId;
+  if (!admin && !staff) throw new Error("You can manage staff for an authorized printing shop.");
   if (shopId ? !validShopId(shopId) : !backend.nanoStaffAvailable) throw new Error("Choose a printing shop.");
 }

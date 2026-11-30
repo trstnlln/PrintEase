@@ -1,5 +1,12 @@
 import { errorMessage, escapeHtml as e } from "./model.mjs";
 
+export function canManageStaff(state, shopId) {
+  const { session } = state;
+  if (!session || (!shopId && !state.nanoStaffAvailable)) return false;
+  return session.manageShops ? !!state.staffManagementAvailable
+    : !!state.staffDelegationAvailable && session.admin && (state.shopId || "") === shopId;
+}
+
 export class StaffManagement {
   constructor(render) {
     this.render = render;
@@ -29,9 +36,11 @@ export class StaffManagement {
 
 export function staffManagementView(state, staff, shops) {
   const panel = staff.panel;
-  if (!panel || !state.session.manageShops || !state.staffManagementAvailable) return "";
+  if (!panel || !canManageStaff(state, panel.shop.id)) return "";
   const { shop, rows, error, loading } = panel;
-  const targets = shops.filter(row => !row.archived && row.id !== shop.id && (row.id || state.nanoStaffAvailable));
+  const targets = state.session.manageShops
+    ? shops.filter(row => !row.archived && row.id !== shop.id && (row.id || state.nanoStaffAvailable))
+    : [];
   const actionsDisabled = state.busy || !state.online ? "disabled" : "";
   const options = targets.map(row => `<option value="${e(row.id || "nano")}">${e(row.name)}</option>`).join("");
   return `<section class="card stack staff-panel" aria-labelledby="staff-panel-title">
@@ -57,7 +66,8 @@ export function staffManagementView(state, staff, shops) {
         </select></label>
         <button class="button outline" type="submit" ${actionsDisabled}>Transfer</button>
       </form>` : ""}
-      <button class="button outline" data-action="remove-staff" data-id="${e(row.uid)}" ${actionsDisabled}>Remove access</button>
+      ${row.uid === state.session.uid ? '<span class="small">Your account</span>' :
+        `<button class="button outline" data-action="remove-staff" data-id="${e(row.uid)}" ${actionsDisabled}>Remove access</button>`}
     </li>`).join("")}</ul>` : ""}
   </section>`;
 }

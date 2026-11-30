@@ -121,7 +121,7 @@ test('registered Nano staff can access the existing queue and cannot manage the 
  await assertFails(setDoc(doc(staff,'shops/aaaaaaaa-0000-4000-a000-eeeeeeeeeeee'),settings()));
  await assertFails(setDoc(doc(staff,'shopSettings/current'),{...settings(),archived:true,acceptingOrders:false}));
 });
-test('the platform alone manages shop assignments and staff access stays inside one shop', async () => {
+test('platform queue visibility and staff delegation honor shop boundaries', async () => {
  const { collection, getDocs, query, serverTimestamp, where, writeBatch } = require('firebase/firestore');
  const shopA='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa',shopB='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
  const owner=admin().firestore(),customer=env.authenticatedContext('scope-customer').firestore();
@@ -133,6 +133,15 @@ test('the platform alone manages shop assignments and staff access stays inside 
  await assertSucceeds(setDoc(b(owner),settings()));
  await assertFails(setDoc(assignment(staff),{shopId:shopA}));
  await assertSucceeds(setDoc(assignment(owner),{shopId:shopA}));
+ const peer = db => doc(db,'shopStaff/scope-peer');
+ const outsider = db => doc(db,'shopStaff/scope-other-shop');
+ const peerDb = env.authenticatedContext('scope-peer').firestore();
+ await assertSucceeds(setDoc(outsider(owner),{shopId:shopB}));
+ await assertFails(setDoc(peer(staff),{shopId:shopB}));
+ await assertSucceeds(setDoc(peer(staff),{shopId:shopA,name:'New colleague'}));
+ await assertFails(updateDoc(peer(staff),{shopId:shopB}));
+ await assertFails(deleteDoc(assignment(staff)));
+ await assertFails(deleteDoc(outsider(staff)));
  await assertFails(setDoc(assignment(staff),{shopId:shopB}));
  await assertFails(getDoc(assignment(customer)));
  await assertSucceeds(getDoc(assignment(staff)));
@@ -149,7 +158,12 @@ test('the platform alone manages shop assignments and staff access stays inside 
  await assertFails(setDoc(target,{...request,storagePath:request.storagePath.replace(shopA,shopB)}));
  await assertSucceeds(setDoc(target,request));
  await assertSucceeds(getDoc(doc(staff,'shops',shopA,'orders',id)));
+ await assertSucceeds(getDoc(doc(peerDb,'shops',shopA,'orders',id)));
+ await assertSucceeds(deleteDoc(peer(staff)));
+ await assertFails(getDoc(doc(peerDb,'shops',shopA,'orders',id)));
+ await assertSucceeds(getDocs(collection(owner,'shops',shopA,'orders')));
  await assertFails(getDoc(doc(owner,'shops',shopA,'orders',id)));
+ await assertFails(getDocs(collection(staff,'shops',shopB,'orders')));
  await assertFails(updateDoc(doc(staff,'shops',shopA,'orders',id),{status:'Completed'}));
  await assertSucceeds(updateDoc(a(staff),{name:'Edited by own shop staff',version:4}));
  await assertSucceeds(updateDoc(a(owner),{version:5,archived:true,acceptingOrders:false}));
@@ -161,7 +175,9 @@ test('the platform alone manages shop assignments and staff access stays inside 
  await assertSucceeds(getDoc(target));
  await assertSucceeds(getDoc(doc(staff,'shops',shopA,'orders',id)));
  await assertSucceeds(getDocs(query(collection(owner,'shopStaff'),where('shopId','==',shopA))));
- await assertFails(getDocs(query(collection(staff,'shopStaff'),where('shopId','==',shopA))));
+ await assertSucceeds(getDocs(query(collection(staff,'shopStaff'),where('shopId','==',shopA))));
+ await assertFails(getDocs(query(collection(staff,'shopStaff'),where('shopId','==',shopB))));
+ await assertFails(getDocs(collection(staff,'shopStaff')));
  const activity=db=>doc(db,'shops',shopA,'threadActivity','orders--'+id);
  const info={kind:'orders',id,ownerId:'scope-customer'};
  function message(db, senderId, senderRole, field) {

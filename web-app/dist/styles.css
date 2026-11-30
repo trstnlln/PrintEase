@@ -682,3 +682,16 @@ a.service-row { color: var(--ink); text-decoration: none; }
 
 .inbox-history { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem 1rem; padding-top: .75rem; }
 .hero .hero-shop { color: inherit; font-size: .875rem; }
+
+.queue-shop-picker {
+  max-width: 30rem;
+  display: grid;
+  gap: .5rem;
+  margin-bottom: 1.25rem;
+}
+.queue-shop-picker > label { font-weight: 700; }
+.queue-view-row { cursor: default; }
+.queue-view-row:hover { box-shadow: none; }
+.account-id { color: var(--ink); }
+.account-id > summary { cursor: pointer; padding-block: .55rem; }
+.account-id > code { display: block; overflow-wrap: anywhere; user-select: all; margin-block: .6rem; }

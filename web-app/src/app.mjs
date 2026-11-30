@@ -11,10 +11,10 @@ import { OrderHistory, historyView } from "./history.mjs";
 import { ServiceDesk, serviceView, inboxView, adminPriorities } from "./service-desk.mjs";
 import * as db from "./db.mjs";
 import { PreviewDialog } from "./preview-dialog.mjs";
-import { ShopDirectory, directoryView, homeShopList, listedShops } from "./shop-directory.mjs";
+import { ShopDirectory, directoryView, homeShopList, listedShops, queueShopPicker } from "./shop-directory.mjs";
 import { OrdersInbox } from "./orders-inbox.mjs";
 import { ordersPage, inboxOrdersList } from "./orders-page.mjs";
-import { StaffManagement } from "./staff-management.mjs";
+import { canManageStaff, StaffManagement } from "./staff-management.mjs";
 import { handoutName, handoutOptions, printedSides, slideLayouts, slidesPerSide } from "./handout.mjs";
 import {pushState,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
 const FILE_PREPARATION_MS = 20_000;
@@ -105,8 +105,9 @@ class PrintEase {
       const newShop = (old?.shopId || "") !== (snapshot.session?.shopId || "");
       const newlyReady = !newAccount && !newShop && this.s.orders.some((o) => o.status !== "Ready for Pickup" && snapshot.orders.some((n) => n.id === o.id && n.status === "Ready for Pickup"));
       const newRole = old?.admin !== snapshot.session?.admin || old?.manageShops !== snapshot.session?.manageShops;
-      if (newAccount || newShop || newRole) this.history.reset();
-      if (newAccount || newRole) {
+      const newQueueAccess = old?.queueReadOnly !== snapshot.session?.queueReadOnly;
+      if (newAccount || newShop || newRole || newQueueAccess) this.history.reset();
+      if (newAccount || newRole || newShop && snapshot.session?.manageShops) {
         this.staff.close();
         this.s.filter = "All";
         this.s.search = "";
@@ -117,7 +118,7 @@ class PrintEase {
         this.s.push={...this.s.push,syncing:true};
         reconcilePushUser(snapshot.session?.uid).then(value=>{if(generation===this.generation){this.s.push={...value,message:null};this.render();}}).catch(()=>{});
       }
-      if (newAccount || newShop || newRole) {
+      if (newAccount || newShop || newRole || newQueueAccess) {
         this.preparation?.abort();
         this.closeModal();
         this.s.draft = freshDraft();
@@ -167,6 +168,7 @@ class PrintEase {
     if (route === "shops" && !this.canOpenShops()) this.s.route = "home";
     if (this.s.shopId && ["services", "service-new", "service-detail"].includes(route)) this.s.route = "home";
     if (this.s.session?.admin && this.s.route === "request") this.s.route = "orders";
+    if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(this.s.route)) this.s.route = "orders";
   }
   canOpenShops() {
     return this.s.shopsAvailable && this.s.session;
@@ -189,11 +191,12 @@ class PrintEase {
     if (s.route === "settings" && s.session.admin) return settingsView(s);
     if (this.hasOrdersInbox()) return ordersPage(s, this.inbox, this.directory);
     const priorities = inboxView(s, this.services) + adminPriorities(s, this.services);
-    return dashboard(s, priorities, shopList);
+    return dashboard(s, priorities, shopList, queueShopPicker(s, this.directory));
   }
 
   go(route, id = "") {
     if (this.s.busy || (route === "shops" && !this.canOpenShops())) return;
+    if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(route)) return;
     if (this.s.shopId && ["services", "service-new", "service-detail"].includes(route)) return;
     if (route === "settings") {
       if (!this.s.session?.admin) return;
@@ -322,6 +325,15 @@ class PrintEase {
     switch (action) {
       case "open-shops":
         return this.go("shops");
+      case "copy-account-id":
+        if (!this.s.session) return;
+        try {
+          await navigator.clipboard.writeText(this.s.session.uid);
+          this.toast("Account ID copied.");
+        } catch {
+          this.toast("Select the Account ID to copy it.");
+        }
+        return;
       case "reload-shops":
         if (this.canOpenShops() && !this.directory.loading) return this.directory.load();
         return;
@@ -332,7 +344,7 @@ class PrintEase {
         });
         return;
       case "manage-staff": {
-        if (this.s.route !== "shops" || !this.s.session?.manageShops || !this.s.staffManagementAvailable) return;
+        if (this.s.route !== "shops" || !canManageStaff(this.s, node.dataset.id)) return;
         const shop = listedShops(this.s, this.directory).find(row => row.id === node.dataset.id);
         if (shop) return this.openStaff(shop);
         return;
@@ -347,7 +359,7 @@ class PrintEase {
       case "remove-staff": {
         const shop = this.staff.panel?.shop;
         const person = this.staff.panel?.rows.find(row => row.uid === node.dataset.id);
-        if (this.s.route !== "shops" || !this.s.session?.manageShops || !shop || !person) return;
+        if (this.s.route !== "shops" || !shop || !person || person.uid === this.s.session?.uid || !canManageStaff(this.s, shop.id)) return;
         return this.confirm(
           "Remove shop access?",
           `${person.name || "This account"} will lose staff access to ${shop.name}.`,
@@ -360,14 +372,14 @@ class PrintEase {
         );
       }
       case "add-shop-staff": {
-        if (this.s.route !== "shops" || !this.s.session?.manageShops) return;
+        if (this.s.route !== "shops" || !(this.s.session?.manageShops || canManageStaff(this.s, node.dataset.id))) return;
         const shop = listedShops(this.s, this.directory).find(row => row.id === node.dataset.id);
         if (!shop || shop.archived || (!shop.id && !this.s.nanoStaffAvailable)) return;
         return this.openModal(`<form id="add-shop-staff-form" class="dialog-content stack" data-id="${e(shop.id)}">
           <h2>Add staff to ${e(shop.name)}</h2>
-          <p>Have the staff member sign in to PrintEase once. Copy their User UID from Firebase Authentication → Users.</p>
-          <label>Staff Firebase UID<input name="staffUid" maxlength="128" autocapitalize="off" spellcheck="false" required></label>
-          ${this.s.staffManagementAvailable ? '<label>Staff name (optional)<input name="staffName" maxlength="100"></label>' : ""}
+          <p>Ask the staff member to sign in and copy the ID from their Account page.</p>
+          <label>PrintEase Account ID<input name="staffUid" maxlength="128" autocapitalize="off" spellcheck="false" required></label>
+          ${canManageStaff(this.s, shop.id) ? '<label>Staff name (optional)<input name="staffName" maxlength="100"></label>' : ""}
           <div class="dialog-actions"><button class="button outline" type="button" data-action="close-modal">Cancel</button><button class="button" type="submit">Add staff</button></div>
         </form>`);
       }
@@ -695,6 +707,13 @@ class PrintEase {
     }
     if (!target || target.disabled) return;
     const id = target.id;
+    if (id === "admin-queue-shop" && event.type === "change") {
+      if (this.s.route !== "orders" || !this.s.session?.manageShops) return;
+      const shop = listedShops(this.s, this.directory).find(row => (row.id || "nano") === target.value);
+      if (shop) return this.action(() => this.backend.selectAdminQueue(shop.id))
+        .finally(() => this.root.querySelector("#admin-queue-shop")?.focus());
+      return;
+    }
     if (["history-id","history-from","history-until"].includes(id)) {
       this.history.filters[id.slice(8)] = target.value;
       this.history.cursor = null;
@@ -901,9 +920,10 @@ class PrintEase {
     }
     if (serviceForm.id === "add-shop-staff-form") {
       event.preventDefault();
-      if (!this.s.session?.manageShops) return;
+      const { id } = serviceForm.dataset;
+      if (this.s.route !== "shops" || !(this.s.session?.manageShops || canManageStaff(this.s, id))) return;
       const uid = serviceForm.elements.namedItem("staffUid").value.trim();
-      if (!uid) return this.toast("Enter the staff member’s Firebase UID.");
+      if (!uid) return this.toast("Enter the staff member’s PrintEase Account ID.");
       return this.action(async () => {
         const name = serviceForm.elements.namedItem("staffName")?.value || "";
         await this.backend.assignShopStaff(serviceForm.dataset.id, uid, name);

@@ -60,6 +60,10 @@ After publishing the current rules, open **Account → Manage printing shops** a
 
 Use **Transfer** to move a staff account to another active shop or **Remove access** to revoke its assignment. Firestore changes the assignment in one transaction and applies the new permissions immediately. Signed-in staff switch workspaces when the app receives the updated assignment. Orders stay in the shops where customers submitted them. Previous orders at deleted shops remain accessible to their customers.
 
+PrintEase admins can choose a shop from the **Printing shop** picker in **Queue**. Queues at shops where they lack an assignment show a view-only list. Assigned staff can process those requests, open files, and read conversations. Nano keeps its existing queue permissions.
+
+Shop Staff can open **Account → Your shop details → Manage staff** to add colleagues or remove their shop access. The new staff member signs in first and shares their **PrintEase Account ID** from Account. Transfers between shops require a PrintEase Admin.
+
 The orders list needs this collection-scope composite index on `orders`:
 
 | Field | Direction |

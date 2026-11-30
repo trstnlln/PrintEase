@@ -151,7 +151,8 @@ service cloud.firestore {
     match /capabilities/{capability} {
       allow get: if signedIn() && capability in [
         'print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2',
-        'pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1','staff-management-v1','shop-alerts-v1'
+        'pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1','staff-management-v1','shop-alerts-v1',
+        'admin-queue-v1','staff-delegation-v1'
       ];
     }
     function validOrder(d,orderId) {
@@ -585,8 +586,13 @@ service cloud.firestore {
       allow delete: if false;
     }
     match /shopStaff/{uid} {
-      allow get: if signedIn() && (uid == request.auth.uid || admin());
-      allow list: if admin();
+      allow get: if signedIn() && (uid == request.auth.uid || admin() || assignedToShop(resource.data.shopId));
+      allow list: if admin() || assignedToShop(resource.data.shopId);
+      function delegated(shopId) {
+        let adminRole = /databases/$(database)/documents/admins/$(uid);
+        return uid != request.auth.uid && assignedToShop(shopId)
+          && (!exists(adminRole) || get(adminRole).data.enabled != true);
+      }
       function validAssignment(d) {
         let shop = /databases/$(database)/documents/shops/$(d.shopId);
         let nano = /databases/$(database)/documents/shopSettings/current;
@@ -595,8 +601,9 @@ service cloud.firestore {
           && existsAfter(shop) && !getAfter(shop).data.get('archived',false)
           && (d.shopId != 'nano' || !existsAfter(nano) || !getAfter(nano).data.get('archived',false));
       }
-      allow create, update: if admin() && validAssignment(request.resource.data);
-      allow delete: if admin();
+      allow create: if (admin() || delegated(request.resource.data.shopId)) && validAssignment(request.resource.data);
+      allow update: if admin() && validAssignment(request.resource.data);
+      allow delete: if admin() || delegated(resource.data.shopId);
     }
     match /shops/{shopId} {
       allow get: if canBrowseShops() || shopStaff(shopId) || (shopId == 'nano' && nanoOperator());
@@ -614,7 +621,7 @@ service cloud.firestore {
       match /orders/{orderId} {
         allow get: if signedIn() && (!exists(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId))
           || resource.data.ownerId == request.auth.uid || shopStaff(shopId));
-        allow list: if signedIn() && (resource.data.ownerId == request.auth.uid || shopStaff(shopId));
+        allow list: if admin() || (signedIn() && (resource.data.ownerId == request.auth.uid || shopStaff(shopId)));
         allow create: if shopId != 'nano' && signedIn() && !admin() && !exists(/databases/$(database)/documents/shopStaff/$(request.auth.uid))
           && validScopedOrder(request.resource.data,orderId,shopId);
         allow update: if ownerCancels();

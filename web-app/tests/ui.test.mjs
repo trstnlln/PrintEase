@@ -628,6 +628,34 @@ test('PrintEase admin can transfer and remove staff from the shop directory', as
  await click('[data-action="confirm"]');
  assert.deepEqual(changes,[['staff-123','',id],['staff-123','']]);
 });
+test('the platform queue picker switches shops and renders unassigned requests as view only',async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ const shopId='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ app.s.session.manageShops=true;
+ Object.assign(app.s,{shopsAvailable:true,adminQueueAvailable:true,shopId:''});
+ const shop={...app.s.settings,id:shopId,name:'Gigaprint'};
+ app.backend.shops=async()=>[shop];
+ app.backend.selectAdminQueue=async id=>{
+  assert.equal(id,shopId);
+  Object.assign(app.s,{shopId,settings:shop});
+  Object.assign(app.s.session,{shopId,queueReadOnly:true});
+ };
+ app.go('orders');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ const picker=document.querySelector('#admin-queue-shop');
+ assert.deepEqual([...picker.options].map(option=>option.value),['nano',shopId]);
+ picker.value=shopId;
+ await app.onInput({target:picker,type:'change'});
+ assert.equal(document.activeElement.id,'admin-queue-shop');
+ assert.equal(document.querySelector('.page-title .eyebrow').textContent,'Gigaprint');
+ assert.match(document.querySelector('.queue-shop-picker').textContent,/View-only queue/);
+ assert.ok(document.querySelector('.queue-view-row'));
+ assert.equal(document.querySelector('.orders-list [data-action="order"]'),null);
+ app.s.session.manageShops=false;
+ app.render();
+ assert.equal(document.querySelector('#admin-queue-shop'),null);
+});
 test('the mobile Orders view filters shops without changing the active order destination',async t=>{
  const app=await setup(t);
  await app.backend.login(false);

@@ -204,7 +204,13 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
    assert.equal(state.session.manageShops,false);
  }
  await enterStaff(staffA,shopA);
- await assert.rejects(backend.staffForShop(shopA),/requires the latest Firestore rules and a PrintEase admin/);
+ assert.equal((await backend.staffForShop(shopA)).length,2);
+ await assert.rejects(backend.staffForShop(shopB),/authorized printing shop/);
+ await assert.rejects(backend.selectAdminQueue(shopB),/Only a PrintEase admin/);
+ await backend.changeStaffShop(uidA2,shopA);
+ assert.equal((await backend.staffForShop(shopA)).length,1);
+ await backend.assignShopStaff(shopA,uidA2,'Second Shop A Staff');
+ assert.equal((await backend.staffForShop(shopA)).length,2);
  assert.deepEqual(await backend.bytes(scopedOrder()),bytes);
  await assert.rejects(getDocFromServer(scopedTarget(shopB)),{code:'permission-denied'});
  await assert.rejects(getDocsFromServer(scopedMessages(shopB)),{code:'permission-denied'});
@@ -215,7 +221,8 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await enterStaff(staffA2,shopA);
  assert.equal(scopedOrder().queue,1);
  assert.deepEqual(await backend.bytes(scopedOrder()),bytes);
- await assert.rejects(backend.assignShopStaff(shopA,uidB),/Only a PrintEase admin/);
+ await assert.rejects(backend.assignShopStaff(shopA,uidB),/account could not be added/);
+ await assert.rejects(backend.changeStaffShop(uidA,shopA,shopB),/Only a PrintEase admin/);
  await enterStaff(staffB,shopB);
  assert.equal(scopedOrder().status,'Pending');
  assert.equal((await getDocsFromServer(scopedMessages(shopB))).docs[0].data().text,'Only Shop B should see this.');
@@ -287,6 +294,13 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await assert.rejects(backend.saveShopMedia(shopA,invalidMap),{code:'shop/invalid-map'});
  await backend.signOut();await backend.email('web-admin'+suffix,'test-password-123');
  await until(()=>state.session?.manageShops&&state.shopArchiveAvailable);
+ await backend.selectAdminQueue(shopB);
+ await until(()=>state.shopId===shopB&&scopedOrder()?.status==='Completed');
+ assert.equal(state.session.queueReadOnly,true);
+ await assert.rejects(backend.bytes(scopedOrder()),{code:'document/access-denied'});
+ await assert.rejects(getDocsFromServer(scopedMessages(shopB)),{code:'permission-denied'});
+ await backend.selectAdminQueue('');
+ await until(()=>!state.shopId&&!state.session.queueReadOnly);
  await backend.changeStaffShop(uidA2,shopA,shopB);
  assert.equal((await backend.staffForShop(shopA)).some(row=>row.uid===uidA2),false);
  assert.deepEqual((await backend.staffForShop(shopB)).find(row=>row.uid===uidA2),{uid:uidA2,name:'Second Shop A Staff'});
