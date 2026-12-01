@@ -10,6 +10,9 @@ export async function pushRequest(user,path,body,method='POST'){
  const response=await fetch(apiUrl('/api/push/'+path),{method,headers:{Authorization:'Bearer '+await user.getIdToken(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',signal:AbortSignal.timeout(20000)});
  const data=await response.json();if(!response.ok)throw new Error(data.error?.message||'Pickup alerts could not update. Try again.');return data;
 }
+export function shopPushRequest(user, shopId, path) {
+ return pushRequest(user, shopId ? 'shops/' + encodeURIComponent(shopId) + '/' + path : path);
+}
 export function pickupAlertMessage(result) {
  if (result.sent || result.already) {
   if (result.failed || result.expired || result.invalid) return 'Pickup alert accepted for at least one device. Some devices could not be reached.';

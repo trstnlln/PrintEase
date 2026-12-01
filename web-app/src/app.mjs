@@ -24,7 +24,7 @@ import { OrdersInbox } from "./orders-inbox.mjs";
 import { ordersPage, inboxOrdersList } from "./orders-page.mjs";
 import { canManageStaff, StaffManagement } from "./staff-management.mjs";
 import { handoutName, handoutOptions, printedSides, slideLayouts, slidesPerSide } from "./handout.mjs";
-import {pushState,pushSupported,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
+import {pushState,pushSupported,reconcilePushUser,enablePush,disablePush,pushRequest,shopPushRequest,pickupAlertMessage} from "./push.mjs";
 const FILE_PREPARATION_MS = 20_000;
 const DRAFT_SAVE_MS = 5_000;
 const requestRoutes = new Set(["orders", "detail", "history", "services", "service-new", "service-detail", "request", "print-shop", "order-messages", "messages"]);
@@ -45,12 +45,25 @@ class PrintEase {
       draft: freshDraft(), requestError: null, draftWarning: null, fileReading: false,
       push: { supported: false, enabled: false, message: null }
     };
-    this.services = new ServiceDesk(() => this.render(), kind =>
-      this.toast(kind === "orders" ? "New customer message. Open Messages to reply." : "New customer update. Open Messages to view it."));
+    this.services = new ServiceDesk(() => this.render(), kind => {
+      if (this.s.session?.admin) this.toast("New customer message. Open Messages to reply.");
+      else if (!this.inbox.uid) this.toast(kind === "orders"
+        ? "New message from your print shop. Open Orders to view it."
+        : "New service update. Open Service requests to view it.");
+    });
+    this.pickupEnrollments = new Map();
     this.pickup = new PickupDesk(() => this.render());
     this.history = new OrderHistory();
     this.directory = new ShopDirectory(() => this.render());
-    this.inbox = new OrdersInbox(() => this.render());
+    this.inbox = new OrdersInbox(() => this.render(), (shopId, row) => {
+      const isPrint = row.kind === "orders";
+      const route = isPrint ? "order-messages" : "service-detail";
+      if (document.visibilityState !== "hidden" && this.s.route === route &&
+          (this.s.shopId || "") === shopId && this.s.selected === row.id) return;
+      const shop = this.inbox.names.get(shopId) || "your print shop";
+      this.toast(isPrint ? `New message from ${shop}. Open Orders to view it.`
+        : `New service update from ${shop}.`);
+    });
     this.staff = new StaffManagement(() => this.render());
     this.queueViews = new Map();
     this.queuePreview = new QueuePreview();
@@ -130,7 +143,10 @@ class PrintEase {
       const newlyReady = !newAccount && !newShop && this.s.orders.some((o) => o.status !== "Ready for Pickup" && snapshot.orders.some((n) => n.id === o.id && n.status === "Ready for Pickup"));
       const newRole = old?.admin !== snapshot.session?.admin || old?.manageShops !== snapshot.session?.manageShops;
       if (newAccount || newShop || newRole) this.history.reset();
-      if (newAccount || newRole) this.queueViews.clear();
+      if (newAccount || newRole) {
+        this.queueViews.clear();
+        this.pickupEnrollments.clear();
+      }
       if (newAccount || newRole || newShop && (old?.admin || snapshot.session?.admin)) {
         this.staff.close();
         const queue = snapshot.session?.admin ? this.queueViews.get(snapshot.session.shopId || "") : null;
@@ -188,6 +204,13 @@ class PrintEase {
   routeFromHash() {
     const hash = location.hash.slice(1);
     const [route, id, source] = hash.split("/");
+    const pickup = /^pickup\/(nano|[a-f0-9-]{36})\/(detail|service-detail)\/([A-Za-z0-9_-]{1,128})$/.exec(hash);
+    if (pickup && this.s.session && !this.s.session.admin) {
+      this.s.route = "orders";
+      const [, scope, targetRoute, requestId] = pickup;
+      queueMicrotask(() => this.openPickupAlert(scope === "nano" ? "" : scope, targetRoute, requestId));
+      return;
+    }
     if (route === "history" && ["home", "orders"].includes(this.s.route)) this.history.started = false;
     if (route === "detail") this.s.detailBack = source === "history" && this.s.session?.admin ? "history" : "orders";
     this.s.route = ["home", "orders", "account", "print-shop", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "messages", "history", "shops"].includes(route) ? route : "home";
@@ -226,7 +249,7 @@ class PrintEase {
     if (s.route === "print-shop") return printShopPicker(s, this.directory);
     if (s.route === "request") return requestView(s);
     if (s.route === "detail") return detailView(s, collectionCard);
-    if (s.route === "account") return accountView(s);
+    if (s.route === "account") return accountView(s, this.directory);
     if (s.route === "settings" && s.session.admin) return settingsView(s);
     if (this.hasOrdersInbox()) return ordersPage(s, this.inbox, this.directory);
     const priorities = inboxView(s, this.services) + adminPriorities(s, this.services);
@@ -264,6 +287,7 @@ class PrintEase {
     const s = this.s;
     this.directory.sync(s, this.backend);
     this.inbox.sync(s, this.backend, this.directory);
+    this.syncPickupRecipients();
     if (!s.busy) this.inbox.acknowledge(s);
     s.unreadOrders = this.inbox.uid
       ? this.inbox.rows(s).filter(row => row.newMessage || row.statusUnread).length
@@ -295,7 +319,8 @@ class PrintEase {
     }
     const oldThread = this.root.querySelector(".service-messages");
     const threadScroll = oldThread && oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop > 24 ? oldThread.scrollTop : null;
-    const openCatalogs = new Set([...this.root.querySelectorAll(".shop-services[open]")]
+    const shopDisclosures = ".shop-services, .shop-rates";
+    const openShopDetails = new Set([...this.root.querySelectorAll(shopDisclosures)].filter(group => group.open)
       .map(group => group.querySelector("summary")?.id));
     const pageKey = s.session ? JSON.stringify([s.session.uid, s.shopId, s.route, s.selected]) : null;
     const workspaceScroll = this.renderedPageKey === pageKey ? this.root.querySelector(".workspace")?.scrollTop : 0;
@@ -314,8 +339,8 @@ class PrintEase {
     } else this.queuePreview.close();
     const thread = this.root.querySelector(".service-messages");
     if (thread) thread.scrollTop = threadScroll ?? thread.scrollHeight;
-    for (const group of this.root.querySelectorAll(".shop-services")) {
-      group.open = openCatalogs.has(group.querySelector("summary")?.id);
+    for (const group of this.root.querySelectorAll(shopDisclosures)) {
+      group.open = openShopDetails.has(group.querySelector("summary")?.id);
     }
     if (id) {
       const node = document.getElementById(id);
@@ -356,6 +381,49 @@ class PrintEase {
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => node.classList.remove("show"), 7500);
   }
+  async openPickupAlert(shopId, route, id) {
+    if (this.s.busy || !this.s.session || this.s.session.admin) return;
+    const uid = this.s.session.uid;
+    if (this.s.shopId !== shopId) {
+      const selected = await this.action(async () => {
+        if (this.s.draft.pdf && !(await this.saveDraft(true))) throw new Error("Save your draft before switching shops.");
+        await this.backend.selectShop(shopId);
+        return this.s.session?.uid === uid && !this.s.session.admin && this.s.shopId === shopId;
+      });
+      if (!selected) return;
+    }
+    this.go(route, id);
+  }
+
+  syncPickupRecipients() {
+    const { online, push, scopedPushAvailable, session } = this.s;
+    if (!online || !push.enabled || !scopedPushAvailable || !session || session.admin) {
+      this.pickupEnrollments.clear();
+      return [];
+    }
+    const ids = new Set(this.directory.rows.map(shop => shop.id).filter(Boolean));
+    if (this.s.shopId) ids.add(this.s.shopId);
+    return [...ids].map(shopId => {
+      const print = (shopId === this.s.shopId ? this.s.orders : this.inbox.scopes.get(shopId)?.orders)
+        ?.find(order => order.ownerId === session.uid);
+      return this.enrollPickupRecipient(shopId, print ? { kind: "orders", id: print.id } : null);
+    });
+  }
+
+  enrollPickupRecipient(shopId, request = null) {
+    if (!shopId || !this.s.push.enabled || !this.s.scopedPushAvailable || this.s.session?.admin) return;
+    const key = request ? request.kind + "/" + request.id : "";
+    const prior = this.pickupEnrollments.get(shopId);
+    if (prior?.linked || prior?.key === key || (!request && prior)) return prior.result;
+    const enrollment = { key };
+    this.pickupEnrollments.set(shopId, enrollment);
+    enrollment.result = this.backend.enrollPickupRecipient(shopId, request).then(linked => {
+      enrollment.linked = linked;
+      return linked;
+    }, () => false);
+    return enrollment.result;
+  }
+
   async openOrder(id, shopId = this.s.shopId || "") {
     if (this.s.session?.manageShops) return;
     if (queueWorkspaceEnabled(this.s) && this.s.orders.some(order => order.id === id)) {
@@ -586,7 +654,10 @@ class PrintEase {
         return this.action(async () => {
           try {
             const state = await pending;
-            if (this.s.session?.uid === uid) this.s.push = { ...state, message: "Alerts enabled on this device." };
+            if (this.s.session?.uid === uid) {
+              this.s.push = { ...state, message: "Alerts enabled on this device." };
+              await Promise.all(this.syncPickupRecipients());
+            }
           } catch (error) {
             if (this.s.session?.uid === uid) {
               this.s.push = { ...this.s.push, enabling: false, error: true, message: errorMessage(error) };
@@ -595,7 +666,12 @@ class PrintEase {
         }, "push");
       }
       case "push-disable": return this.action(async()=>{await disablePush(this.backend.auth?.currentUser);this.s.push={...await pushState(this.s.session.uid),message:"Alerts are off on this device."};});
-      case "push-notify": if (this.s.shopId) return; return this.action(async()=>{const result=await pushRequest(this.backend.auth?.currentUser,"notify/"+encodeURIComponent(node.dataset.id));this.toast(pickupAlertMessage(result));});
+      case "push-notify":
+        if (this.s.shopId && !this.s.scopedPushAvailable) return;
+        return this.action(async () => {
+          const result = await shopPushRequest(this.backend.auth?.currentUser, this.s.shopId, "notify/" + encodeURIComponent(node.dataset.id));
+          this.toast(pickupAlertMessage(result));
+        });
       case "push-test":
         return this.action(async () => {
           const result = await pushRequest(this.backend.auth?.currentUser, "test");
@@ -1048,13 +1124,14 @@ class PrintEase {
     const alert = action === "quote" || (action === "progress" && request?.status === "In progress");
     await this.services.update(action, version, input);
     if (action === "quote") this.toast("Quote sent. Waiting for customer approval.");
-    if (alert && enhanced && !local && !shopId) {
-      pushRequest(this.backend.auth?.currentUser, "service/" + encodeURIComponent(id) + "/" + (version + 1)).catch(() => {});
+    if (alert && enhanced && !local && (!shopId || this.s.scopedPushAvailable)) {
+      shopPushRequest(this.backend.auth?.currentUser, shopId, "service/" + encodeURIComponent(id) + "/" + (version + 1)).catch(() => {});
     }
   }
 
   refreshScreen() {
     if (!this.s.session || this.s.busy) return;
+    this.pickupEnrollments.clear();
     if (this.s.mode !== "demo" && !this.s.online) return this.toast("You’re offline. Reconnect to refresh.");
     const { route, session } = this.s;
     this.s.refreshing = true;
@@ -1175,7 +1252,11 @@ class PrintEase {
         return this.action(() => this.updateService("quote", version, input));
       }
       let id;
-      await this.action(async () => { id = await this.services.submit(); });
+      await this.action(async () => {
+        const shopId = this.s.shopId;
+        id = await this.services.submit();
+        if (id) await this.enrollPickupRecipient(shopId, { kind: "serviceRequests", id });
+      });
       if (id) this.go("service-detail", id);
       return;
     }
@@ -1195,13 +1276,15 @@ class PrintEase {
       }
       return this.action(async () => {
         try {
+          const { shopId, scopedPushAvailable } = this.s;
+          const user = this.backend.auth?.currentUser;
           await this.backend.reviewOrder(order.id, reviewAction, order.review?.version ?? -1, { quote, note });
           this.closeModal();
           const savedMessage = reviewAction === "quote" ? "Final price sent for customer approval." : "Correction requested.";
           if (this.s.mode === "live") {
             try {
               const version = (order.review?.version ?? -1) + 1;
-              if (!this.s.shopId) await pushRequest(this.backend.auth?.currentUser, "review/" + encodeURIComponent(order.id) + "/" + version);
+              if (!shopId || scopedPushAvailable) await shopPushRequest(user, shopId, "review/" + encodeURIComponent(order.id) + "/" + version);
             } catch { /* The saved update stays visible in Orders if push is unavailable. */ }
           }
           this.toast(savedMessage);
@@ -1502,7 +1585,9 @@ class PrintEase {
         if (d.revision) {
           await this.backend.reviewOrder(d.revision.id, "revise", d.revision.version, { draft: request, onProgress: progress });
         } else {
+          const shopId = this.s.shopId;
           await this.backend.submit({ ...request, addons: this.s.reviewAvailable ? d.addons ?? [] : d.addons, otherAddon: d.otherAddon }, progress);
+          await this.enrollPickupRecipient(shopId, { kind: "orders", id: d.id });
         }
       } catch (error) {
         transfer.fail();
@@ -1549,10 +1634,12 @@ class PrintEase {
       return;
     }
     this.confirm(next === "Cancelled" ? "Cancel this request?" : next === "Accepted" ? "Accept this request?" : `Mark as ${next}?`, next === "Cancelled" ? "The shop will no longer process this PDF. You can submit a new request later." : next === "Accepted" ? "Check the PDF, page count and printing preferences. A unique queue number will be assigned." : "Make sure the document is ready for the next step before confirming.", "Confirm", async () => {
+      const { shopId, scopedPushAvailable, mode } = this.s;
+      const user = this.backend.auth?.currentUser;
       await this.backend.transition(order.id, next);
-      if(next==="Ready for Pickup"&&this.s.mode!=="demo"&&!this.s.shopId){
+      if (next === "Ready for Pickup" && mode !== "demo" && (!shopId || scopedPushAvailable)) {
         try {
-          const result = await pushRequest(this.backend.auth?.currentUser, "notify/" + encodeURIComponent(order.id));
+          const result = await shopPushRequest(user, shopId, "notify/" + encodeURIComponent(order.id));
           if (result.failed || result.expired || result.invalid || result.untracked) {
             this.toast("Marked ready. " + pickupAlertMessage(result));
             return;

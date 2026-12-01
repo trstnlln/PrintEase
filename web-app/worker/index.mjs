@@ -43,12 +43,13 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   }
   return user.platformAdmin;
  }
- async function nanoOperator(user){
+ async function shopOperator(user, shopId = NANO_SHOP_ID){
   if(await administrator(user))return false;
   const {response,data}=await firestore(user,'shopStaff/'+encodeURIComponent(user.uid));
-  return response.ok&&value(data,'shopId')?.stringValue===NANO_SHOP_ID;
+  return response.ok&&value(data,'shopId')?.stringValue===shopId;
  }
- const pushApi=createPushApi({authorize,administrator:nanoOperator,firestore,json,fail,origin,now,fetchImpl});
+ const nanoOperator=user=>shopOperator(user);
+ const pushApi=createPushApi({authorize,shopOperator,firestore,json,fail,origin,now,fetchImpl});
  const shopMedia=shopMediaApi({authorize,administrator,firestore,json,fail});
  const validRequestId = /^[A-Za-z0-9_-]{1,128}$/;
  const validHash = /^[a-f0-9]{64}$/;

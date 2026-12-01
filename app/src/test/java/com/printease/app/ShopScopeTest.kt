@@ -51,4 +51,23 @@ class ShopScopeTest {
             hostedKey(giga, owner, "$id/$hash"),
         )
     }
+
+    @Test
+    fun pendingStaffLabelsDistinguishQuoteFromDirectAcceptance() {
+        val pending = PrintOrder(id, owner, "Customer", "Handout.pdf", "", PrintOptions())
+        assertEquals("Review & accept", pending.staffReviewStatus)
+        assertEquals("Pending", pending.reviewStatus)
+        assertTrue(pending.canAccept)
+        assertFalse(pending.needsQuote)
+
+        val needsQuote = pending.copy(review = OrderReview())
+        assertEquals("Needs quote", needsQuote.staffReviewStatus)
+        assertTrue(needsQuote.needsQuote)
+        assertFalse(needsQuote.canAccept)
+
+        val approved = pending.copy(review = OrderReview(stage = ReviewStage.Approved, quote = 20))
+        assertFalse(approved.needsQuote)
+        assertTrue(approved.canAccept)
+        assertEquals("Approved price", approved.staffReviewStatus)
+    }
 }

@@ -8,6 +8,7 @@ import {runInNewContext} from 'node:vm';
 import {mountPreviewPages} from '../src/pdf-preview.mjs';
 import * as db from '../src/db.mjs';
 import {defaults} from '../src/model.mjs';
+import {adminPriorities, inboxView} from '../src/service-desk.mjs';
 globalThis.__PE_TEST__=true;
 const {PrintEase}=await import('../src/app.mjs');
 async function setup(t){const window=new Window({url:'https://test.printease.example/'});for(const name of ['window','document','location','history','localStorage','navigator'])Object.defineProperty(globalThis,name,{configurable:true,value:window[name]});Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};window.HTMLDialogElement.prototype.close=function(){this.open=false;};document.body.innerHTML='<div id="app"></div><div id="toast"></div><div id="modal-root"></div>';await db.transact(['orders','files','settings'],tx=>{for(const name of ['orders','files','settings'])tx.objectStore(name).clear();});const app=new PrintEase({demo:true});t.after(async()=>{app.close();await window.happyDOM.abort();});await app.start();return app;}
@@ -241,7 +242,7 @@ test('only the platform administrator can add shops and customers can choose a s
  assert.equal(document.querySelector('a[href="#service-new"]'),null);
 });
 
-test('customer Home lists shops with photos and Maps links and can switch shops directly', async t => {
+test('customer Home lists shops with photos and Maps links without shop selection controls', async t => {
  const app=await setup(t);
  window.happyDOM.setViewport({width:360,height:800});
  const stylesheet=document.createElement('style');
@@ -255,13 +256,13 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
   {...app.s.settings,id,name:'Rehearsal Print Shop',serviceCatalog:{scan:25,'school-supplies':0},media:{mapUrl,photoVersion:'test-photo'}},
   {...app.s.settings,id:'archived',name:'Closed Print Shop',archived:true,acceptingOrders:false}
  ];
- app.backend.selectShop=async shopId=>{assert.equal(shopId,id); app.s.shopId=shopId;};
  app.go('home');
  await new Promise(resolve=>setTimeout(resolve,0));
  const section=()=>document.querySelector('.home-shops');
  assert.match(section().textContent,/Nano Print Alangilan/);
  assert.match(section().textContent,/Rehearsal Print Shop/);
- assert.doesNotMatch(section().textContent,/Closed Print Shop|School supplies/);
+ assert.doesNotMatch(section().textContent,/Closed Print Shop|School supplies|Selected shop|Open shop/);
+ assert.equal(section().querySelector('[data-action="select-shop"]'),null);
  assert.match(section().textContent,/Scan · From ₱25\.00/);
  assert.equal(document.querySelectorAll('.customer-home .shop-card').length,2);
  assert.ok(section().querySelector('.shop-logo'));
@@ -279,9 +280,6 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
   assert.equal(window.getComputedStyle(card).gridTemplateColumns,'minmax(0, 1fr)');
   assert.match(window.getComputedStyle(header).gridTemplateColumns,/minmax\(0, 1fr\)$/);
  }
- await app.onClick({target:section().querySelector(`[data-id="${id}"]`),preventDefault(){}});
- assert.equal(app.s.shopId,id);
- assert.equal(app.s.route,'home');
 });
 
 test('a customer can start a service request from the card of a different shop',async t=>{
@@ -779,10 +777,20 @@ test("custom sizes and additional files use a shop quote and keep separate print
 test("shop queue separates orders waiting on the student from work staff can act on", async t => {
  const app = await setup(t);
  await app.backend.login(true);
+ app.go("orders");
+ const label = id => document.querySelector(`button.order-card[data-id="${id}"] .status-cell`)?.textContent.trim();
+ assert.equal(label("sample-1043"),"Review & accept");
+ assert.equal(document.querySelector('.service-priorities a[href="#detail/sample-1043"]'),null);
  await app.backend.reviewOrder("sample-1043","quote",-1,{quote:42});
  app.go("orders");
+ assert.equal(label("sample-1043"),"Awaiting price approval");
  assert.ok(document.querySelector('[aria-label="Waiting for response"] [data-id="sample-1043"]'));
  assert.ok(document.querySelector('[aria-label="Printing"] [data-id="sample-1042"]'));
+ const submitted = {...app.s.orders.find(order=>order.id==="sample-1043"),id:"pending-quote",review:{stage:"submitted",version:0}};
+ app.s.orders = [...app.s.orders,submitted];
+ app.render();
+ assert.equal(label("pending-quote"),"Needs quote");
+ assert.ok(document.querySelector('.service-priorities a[href="#detail/pending-quote"]'));
 });
 
 test('customers see aggregate workload while the header syncs without a refresh icon',async t=>{
@@ -816,6 +824,88 @@ test('Account distinguishes shop staff from the PrintEase admin and shows the ma
  app.render();
  assert.equal(profile().querySelector('.badge').textContent,'PrintEase Admin');
  assert.equal(profile().querySelector('[data-action="open-shops"]'),null);
+});
+test('customer Account groups each active shop with its own collapsible rates',async t=>{
+ const app=await setup(t);
+ await app.backend.login(false);
+ const id='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
+ app.s.shopsAvailable=true;
+ app.backend.shops=async()=>[
+  {...app.s.settings,id,name:'Gigaprint',rates:{bw:8,color:12,legalExtra:3},ratesConfirmed:true},
+  {...app.s.settings,id:'archived',name:'Archived Print Shop',archived:true}
+ ];
+ app.go('account');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ const cards=()=>[...document.querySelectorAll('.account-shops .shop-card')];
+ assert.deepEqual(cards().map(card=>card.querySelector('h3').textContent),['Nano Print Alangilan','Gigaprint']);
+ assert.equal(document.querySelector('.account-grid > .card .price-line'),null);
+ const rates=()=>cards().map(card=>card.querySelector('details.shop-rates'));
+ assert.ok(rates().every(group=>!group.open));
+ assert.match(rates()[1].textContent,/₱12\.00 \/ side/);
+ assert.doesNotMatch(rates()[0].textContent,/₱12\.00/);
+ rates()[1].open=true;
+ app.render();
+ assert.deepEqual(rates().map(group=>group.open),[false,true]);
+});
+test('new messages alert the customer and staff after their unread lists load',async t=>{
+ const app=await setup(t);
+ const activity={id:'incoming',kind:'orders',shopAt:200,customerAt:0};
+ await app.backend.login(false);
+ Object.assign(app.services,{activityLoaded:false,activity:[],reads:new Map()});
+ app.services.receiveActivity([{...activity,shopAt:100}]);
+ assert.doesNotMatch(document.getElementById('toast').textContent,/New message/);
+ app.services.receiveActivity([activity]);
+ assert.match(document.getElementById('toast').textContent,/New message from your print shop/);
+ await app.backend.login(true);
+ Object.assign(app.services,{activityLoaded:false,activity:[],reads:new Map()});
+ app.services.receiveActivity([]);
+ app.services.receiveActivity([{...activity,shopAt:0,customerAt:200}]);
+ assert.match(document.getElementById('toast').textContent,/New customer message/);
+});
+test('customer alerts track messages from another shop without replaying old ones',async t=>{
+ const app=await setup(t);
+ await app.backend.login(false);
+ const id='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
+ const entry={};
+ const rows=time=>[{id:'job',kind:'orders',shopAt:{toMillis:()=>time}}];
+ app.inbox.names=new Map([[id,'Gigaprint']]);
+ const alerts=[];
+ app.toast=text=>alerts.push(text);
+ app.inbox.receiveShopActivity(id,entry,rows(100));
+ app.inbox.receiveShopActivity(id,entry,rows(100));
+ app.inbox.receiveShopActivity(id,entry,rows(200));
+ assert.deepEqual(alerts,['New message from Gigaprint. Open Orders to view it.']);
+ assert.equal(entry.activity.get('job'),200);
+});
+test('one pickup alert preference links eligible requests across shops and opens the notification shop', async t=>{
+ const app=await setup(t);
+ await app.backend.login(false);
+ const giga='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
+ const another='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ Object.assign(app.s,{scopedPushAvailable:true,scopedServicesAvailable:true,shopId:''});
+ app.directory.sync=()=>{};
+ app.directory.rows=[{id:''},{id:giga},{id:another}];
+ const links=[];
+ app.backend.enrollPickupRecipient=async(id,request)=>{links.push([id,request]);return id===giga||!!request;};
+ assert.deepEqual(app.syncPickupRecipients(),[]);
+ app.s.push={enabled:true};
+ await Promise.all(app.syncPickupRecipients());
+ await Promise.all(app.syncPickupRecipients());
+ assert.deepEqual(links,[[giga,null],[another,null]]);
+ await app.enrollPickupRecipient(another,{kind:'serviceRequests',id:'service-job'});
+ assert.deepEqual(links.at(-1),[another,{kind:'serviceRequests',id:'service-job'}]);
+ app.backend.selectShop=async id=>{app.s.shopId=id;};
+ history.replaceState(null,'','#pickup/'+giga+'/detail/job');
+ app.routeFromHash();
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(app.s.shopId,giga);
+ assert.equal(app.s.route,'detail');
+ assert.equal(app.s.selected,'job');
+ history.replaceState(null,'','#pickup/nano/detail/job');
+ app.routeFromHash();
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(app.s.shopId,'');
+ assert.equal(app.s.route,'detail');
 });
 test('PrintEase admin can transfer and remove staff from the shop directory', async t=>{
  const app=await setup(t);
@@ -860,6 +950,37 @@ test('scoped shop staff get the same queue shortcuts and service entry as Nano',
  app.render();
  assert.match(document.querySelector('.service-entry').textContent,/latest Firestore rules/);
  assert.equal(document.querySelector('.service-entry a'),null);
+});
+test('staff queue shortcuts show the oldest activity first and use Philippine timestamps',async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ const oldest=Date.UTC(2026,10,30,23);
+ const latest=oldest+3600000;
+ const state={...app.s,orders:[
+  {id:'print-ready',fileName:'Ready.pdf',studentName:'Alex',status:'Ready for Pickup',createdAt:oldest-1,updatedAt:latest},
+  {id:'print-first',fileName:'First.pdf',studentName:'Sam',status:'Pending',review:{stage:'submitted'},createdAt:oldest},
+  ...Array.from({length:6},(_,i)=>({id:'print-'+i,fileName:'Later.pdf',status:'Pending',review:{stage:'submitted'},createdAt:latest+i}))
+ ]};
+ const desk={enhanced:true,priorityRows:[
+  {id:'service-quote',service:'scan',status:'Submitted',createdAt:{toMillis:()=>latest},customerName:'Jules'},
+  {id:'service-ready',service:'scan',status:'Ready for pickup',createdAt:oldest,updatedAt:{toMillis:()=>oldest},customerName:'Jules'},
+  {id:'service-undated',service:'scan',status:'Ready for pickup',customerName:'Jamie'}
+ ],unread:[
+  {id:'print-ready',kind:'orders',customerAt:latest},
+  {id:'service-ready',kind:'serviceRequests',customerAt:{toMillis:()=>oldest}}
+ ]};
+ const panel=document.createElement('div');
+ panel.innerHTML=inboxView(state,desk)+adminPriorities(state,desk);
+ const [replies,quote,ready]=panel.querySelectorAll('section');
+ const links=card=>[...card.querySelectorAll('.queue-priority-row a')].map(a=>a.getAttribute('href'));
+ assert.deepEqual(links(replies),['#service-detail/service-ready','#order-messages/print-ready']);
+ assert.equal(links(quote)[0],'#detail/print-first');
+ assert.equal(links(quote).length,6);
+ assert.match(quote.textContent,/Submitted Dec 1, 2026, 7:00 AM/);
+ assert.equal(quote.querySelector('time').getAttribute('datetime'),new Date(oldest).toISOString());
+ assert.deepEqual(links(ready),['#service-detail/service-ready','#detail/print-ready','#service-detail/service-undated']);
+ assert.match(ready.textContent,/Marked ready Dec 1, 2026, 7:00 AM/);
+ assert.match(ready.textContent,/Time unavailable/);
 });
 test('PrintEase admins can manage both shops with the queue hidden',async t=>{
  const app=await setup(t);

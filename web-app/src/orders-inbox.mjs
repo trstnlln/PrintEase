@@ -17,8 +17,9 @@ export function statusAlert(order) {
 const statusKey = (shopId, orderId, alert) => scopedKey(shopId, threadKey("status-" + alert.key, orderId));
 
 export class OrdersInbox {
-  constructor(render) {
+  constructor(render, notify = () => {}) {
     this.render = render;
+    this.notify = notify;
     this.scopes = new Map();
     this.reads = new Map();
     this.saving = new Set();
@@ -94,11 +95,21 @@ export class OrdersInbox {
         update(snapshot => { entry.queue = snapshot.data() ?? null; }), () => {})
     ];
     if (!shopId || alerts) {
-      stops.push(watchActivity(db, shopId, session, update(rows => {
-        entry.activity = new Map(rows.filter(row => row.kind === "orders").map(row => [row.id, millis(row.shopAt)]));
-      }), () => {}));
+      stops.push(watchActivity(db, shopId, session, update(rows => this.receiveShopActivity(shopId, entry, rows)), () => {}));
     }
     entry.stop = () => stops.forEach(stop => stop());
+  }
+
+  receiveShopActivity(shopId, entry, rows) {
+    const activity = new Map(rows.map(row => [threadKey(row.kind, row.id), millis(row.shopAt)]));
+    const incoming = entry.threadActivity && rows.find(row => {
+      const key = threadKey(row.kind, row.id);
+      const time = activity.get(key);
+      return time > Math.max(entry.threadActivity.get(key) || 0, this.reads.get(scopedKey(shopId, key)) || 0);
+    });
+    entry.threadActivity = activity;
+    entry.activity = new Map(rows.filter(row => row.kind === "orders").map(row => [row.id, millis(row.shopAt)]));
+    if (incoming) this.notify(shopId, incoming);
   }
 
   remember(key, time) {

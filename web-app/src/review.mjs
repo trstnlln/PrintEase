@@ -25,6 +25,16 @@ export function canAccept(order) {
   return !order.review || order.review.stage === "approved";
 }
 
+export function needsPrintQuote(order) {
+  return order.status === "Pending" && ["submitted", "revised", "declined"].includes(order.review?.stage);
+}
+
+export function staffReviewLabel(order) {
+  if (needsPrintQuote(order)) return "Needs quote";
+  if (order.status === "Pending" && !order.review) return "Review & accept";
+  return reviewLabel(order);
+}
+
 export function reviewUpdate(order, session, action, version, input = {}) {
   if (!order || order.status !== "Pending" || (order.review?.version ?? -1) !== version) {
     throw new Error("This request changed. Refresh it before continuing.");

@@ -5,7 +5,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.printease.app.*
 import kotlinx.coroutines.launch
 
@@ -43,7 +42,7 @@ fun PickupAlertsCard() {
     Panel(Modifier.fillMaxWidth()) {
         Text("A heads-up when it’s ready", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Receive private pickup reminders. Android checks periodically (about every 15 minutes) and may delay checks to save battery. Open Orders for the latest status.",
+            "Receive private pickup reminders from all your print shops. Android checks periodically and may delay checks to save battery. Open Orders for the latest status.",
             style = MaterialTheme.typography.bodySmall,
         )
         PreferenceSwitch(

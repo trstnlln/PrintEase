@@ -27,6 +27,7 @@ fun ShopCard(
     stackActions: Boolean = false,
     onRequestService: (() -> Unit)? = null,
     media: ShopMedia? = null,
+    showPrintRates: Boolean = false,
 ) {
     val context = LocalContext.current
     val services = offeredShopServices(settings)
@@ -39,6 +40,7 @@ fun ShopCard(
             else -> null
         }
     var showServices by rememberSaveable(settings.name) { mutableStateOf(false) }
+    var ratesExpanded by rememberSaveable(settings.name) { mutableStateOf(false) }
     Panel(modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(
@@ -89,6 +91,25 @@ fun ShopCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (showPrintRates) {
+            PressOutlinedButton(
+                { ratesExpanded = !ratesExpanded },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text(if (ratesExpanded) "Hide print rates" else "Print rates")
+            }
+            if (ratesExpanded) {
+                Text(
+                    if (settings.ratesConfirmed) "Shop-confirmed rates."
+                    else "Sample estimates. The shop confirms the final price.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                DetailLine("A4 / Letter · B&W", "${pesos(settings.rates.bw)} / side")
+                DetailLine("A4 / Letter · Color", "${pesos(settings.rates.color)} / side")
+                DetailLine("Legal paper surcharge", "+${pesos(settings.rates.legalExtra)} / side")
+            }
+        }
         PressOutlinedButton(
             {
                 val query =

@@ -142,21 +142,39 @@ object HostedDocuments {
             }
         }
 
-    suspend fun notifyReady(orderId: String, reviewVersion: Long? = null): Boolean =
+    suspend fun notifyReady(
+        orderId: String,
+        reviewVersion: Long? = null,
+        shopId: String = NANO_SHOP,
+    ): Boolean {
+        require(Regex("[A-Za-z0-9_-]{1,128}").matches(orderId))
+        val route =
+            if (reviewVersion == null) "notify/$orderId" else "review/$orderId/$reviewVersion"
+        return notifyPickup(shopId, route)
+    }
+
+    suspend fun notifyService(id: String, version: Long, shopId: String) {
+        require(Regex("service-[a-f0-9-]{36}").matches(id))
+        notifyPickup(shopId, "service/$id/$version")
+    }
+
+    private suspend fun notifyPickup(shopId: String, route: String): Boolean =
         withContext(Dispatchers.IO) {
-            require(Regex("[A-Za-z0-9_-]{1,128}").matches(orderId))
+            require(validShopId(shopId))
             val (_, token) = identity()
-            val route =
-                if (reviewVersion == null) "notify/$orderId" else "review/$orderId/$reviewVersion"
-            val request = connection("/api/push/$route", token, "POST")
-            request.readTimeout = 45000
+            val scope = if (shopId == NANO_SHOP) "" else "shops/$shopId/"
+            val request = connection("/api/push/$scope$route", token, "POST")
+            request.readTimeout = 20000
             try {
                 request.doOutput = true
                 request.setFixedLengthStreamingMode(0)
                 request.outputStream.close()
                 checkResponse(request)
                 request.inputStream.bufferedReader().use {
-                    JSONObject(it.readText()).optInt("failed", 0) > 0
+                    val result = JSONObject(it.readText())
+                    listOf("failed", "expired", "invalid", "untracked").any {
+                        result.optInt(it) > 0
+                    }
                 }
             } finally {
                 request.disconnect()

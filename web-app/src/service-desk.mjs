@@ -4,6 +4,7 @@ import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot
 import * as demo from "./db.mjs";
 import { escapeHtml as e, MAX_FILE_MB, pesos } from "./model.mjs";
 import { icon } from "./ui.mjs";
+import { needsPrintQuote } from "./review.mjs";
 import { customService, offeredServices, offersService, serviceName, startingServicePrice } from "./service-catalog.mjs";
 
 const nextStatus = { Approved: "In progress", "In progress": "Ready for pickup", "Ready for pickup": "Completed" };
@@ -133,9 +134,10 @@ export class ServiceDesk {
     const previous = this.activity;
     this.activity = rows;
     this.markRead();
-    if (this.activityLoaded && this.session?.admin) {
-      const last = new Map(previous.map(row => [threadKey(row.kind, row.id), millis(row.customerAt)]));
-      const incoming = this.unread.find(row => millis(row.customerAt) > (last.get(threadKey(row.kind, row.id)) || 0));
+    if (this.activityLoaded) {
+      const field = this.session.admin ? "customerAt" : "shopAt";
+      const last = new Map(previous.map(row => [threadKey(row.kind, row.id), millis(row[field])]));
+      const incoming = this.unread.find(row => millis(row[field]) > (last.get(threadKey(row.kind, row.id)) || 0));
       if (incoming) this.notify(incoming.kind);
     }
     this.activityLoaded = true;
@@ -540,32 +542,59 @@ const defaultForm = { service: "pvc-id", quantity: "1", details: "", size: "", s
 const designKey = (id, side) => side === "back" ? id + "/back" : id;
 const manilaInput = value => value ? new Date(value + 8 * 3600000).toISOString().slice(0, 16) : "";
 
+const priorityDate = value => {
+  const time = millis(value);
+  return Number.isFinite(time) && time > 0 && time <= 8.64e15 ? time : null;
+};
+
+function priorityList(rows, dateLabel, maxRows = rows.length) {
+  const sorted = [...rows].sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.href.localeCompare(b.href));
+  return `<p class="small queue-priority-caption">Oldest first · PH time</p>
+    <div class="queue-priority-list">${sorted.slice(0, maxRows).map(({ href, name, customer, time }) => `
+      <div class="queue-priority-row">
+        <a class="text-action" href="${href}">${e(name)}</a>
+        ${customer ? `<span class="small">${e(customer)}</span>` : ""}
+        <span class="small">${time === null ? "Time unavailable" :
+          `${dateLabel} <time datetime="${new Date(time).toISOString()}">${e(manilaDate.format(time))}</time>`}</span>
+      </div>`).join("")}</div>`;
+}
+
 export function inboxView(s, desk) {
   if (!canUseMessages(s.session) || !(desk.enhanced || desk.scopedAlerts)) return "";
   const rows = desk.unread;
   if (!rows.length && !s.session.admin) return "";
+  const entries = rows.map(row => {
+    const order = row.kind === "orders" ? s.orders.find(order => order.id === row.id) : null;
+    const label = order ? (s.session.admin ? order.studentName : order.fileName) : row.kind === "orders" ? "Print request" : "Service request";
+    return {
+      href: `#${row.kind === "orders" ? "order-messages" : "service-detail"}/${url(row.id)}`,
+      name: `${label} · ${row.id.slice(-6).toUpperCase()}`,
+      time: priorityDate(row.customerAt)
+    };
+  });
+  const content = s.session.admin
+    ? priorityList(entries, "Last message")
+    : entries.map(({ href, name }) => `<a class="text-action" href="${href}">${e(name)}</a>`).join("");
   return `<section class="card stack service-inbox"><h2>${s.session.admin ? "Needs reply" : "Unread updates"} <span class="badge">${rows.length}</span></h2>
-    ${rows.length ? `<div class="stack service-inbox-list">${rows.map(row => {
-      const order = row.kind === "orders" ? s.orders.find(order => order.id === row.id) : null;
-      const label = order ? (s.session.admin ? order.studentName : order.fileName) : row.kind === "orders" ? "Print request" : "Service request";
-      return `<a class="text-action" href="#${row.kind === "orders" ? "order-messages" : "service-detail"}/${url(row.id)}">${e(label)} · ${e(row.id.slice(-6).toUpperCase())}</a>`;
-    }).join("")}</div>` : '<p class="muted">No unread messages.</p>'}</section>`;
+    ${entries.length ? `<div class="stack service-inbox-list">${content}</div>` : '<p class="muted">No unread messages.</p>'}</section>`;
 }
 
 export function adminPriorities(s, desk) {
   if (!s.session.admin || s.session.manageShops || !(desk.enhanced || desk.scopedAlerts)) return "";
+  const service = r => ({
+    href: "#service-detail/" + url(r.id), name: serviceName(r.service, r.serviceLabel),
+    customer: r.customerName, request: r
+  });
+  const order = r => ({ href: "#detail/" + url(r.id), name: r.fileName, customer: r.studentName, request: r });
   const sections = [
-    ["Needs quote", [...desk.priorityRows.filter(r => ["Submitted","Declined"].includes(r.status))
-      .map(r => ["#service-detail/" + url(r.id), serviceName(r.service, r.serviceLabel), r.customerName]),
-      ...s.orders.filter(r => r.status === "Pending" && ["submitted","revised","declined"].includes(r.review?.stage))
-        .map(r => ["#detail/" + url(r.id), r.fileName, r.studentName])]],
-    ["Ready for pickup", [...desk.priorityRows.filter(r => r.status === "Ready for pickup")
-      .map(r => ["#service-detail/" + url(r.id), serviceName(r.service, r.serviceLabel), r.customerName]),
-      ...s.orders.filter(r => r.status === "Ready for Pickup").map(r => ["#detail/" + url(r.id), r.fileName, r.studentName])]],
+    ["Needs quote", "Submitted", "createdAt", [...desk.priorityRows.filter(r => ["Submitted","Declined"].includes(r.status)).map(service),
+      ...s.orders.filter(needsPrintQuote).map(order)]],
+    ["Ready for pickup", "Marked ready", "updatedAt", [...desk.priorityRows.filter(r => r.status === "Ready for pickup").map(service),
+      ...s.orders.filter(r => r.status === "Ready for Pickup").map(order)]],
   ];
-  return `<div class="service-workspace service-priorities">${sections.map(([title, rows]) => `<section class="card stack">
+  return `<div class="service-workspace service-priorities">${sections.map(([title, label, field, rows]) => `<section class="card stack">
     <h2>${title} <span class="badge">${rows.length}</span></h2>
-    ${rows.length ? rows.slice(0, 6).map(([href,name,customer]) => `<a class="text-action" href="${href}">${e(name)} · ${e(customer)}</a>`).join("") : '<p class="muted">No requests.</p>'}
+    ${rows.length ? priorityList(rows.map(({ request, ...row }) => ({ ...row, time: priorityDate(request[field]) })), label, 6) : '<p class="muted">No requests.</p>'}
     ${rows.length > 6 && desk.enhanced ? '<a class="text-action" href="#services">Open service requests</a>' : ""}
   </section>`).join("")}</div>`;
 }

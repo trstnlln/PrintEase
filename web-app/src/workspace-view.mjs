@@ -1,6 +1,6 @@
 import { canUseMessages } from "./order-activity.mjs";
-import { MAX_FILE_MB, defaultShop, escapeHtml as e, pesos } from "./model.mjs";
-import { shopCard } from "./shop-card.mjs";
+import { MAX_FILE_MB, defaultShop, escapeHtml as e } from "./model.mjs";
+import { accountShopList } from "./shop-directory.mjs";
 import { brand, button, icon, themeToggle } from "./ui.mjs";
 
 function avatar(session, large = false) {
@@ -72,7 +72,7 @@ function shell(s, content) {
     <nav class="bottom-nav" aria-label="Mobile navigation">${navigation(true)}</nav>
   </div>`;
 }
-function accountView(s) {
+function accountView(s, directory) {
   const role = s.session.admin ? (s.session.manageShops ? "PrintEase Admin" : "Shop Staff") : "";
   const canManage = s.shopsAvailable && s.session.manageShops;
   const profile = `<section class="card stack">
@@ -94,10 +94,10 @@ function accountView(s) {
     <div><h2>Printing shops</h2><p class="muted">View all shops, update their details, and manage staff access.</p></div>
     ${button("Manage printing shops", "open-shops", { icon: "store" })}
   </section>` : "";
-  const alerts = !s.session.admin && s.mode !== "demo" && !s.shopId ? pickupAlertSettings(s) : "";
-  const selectedShop = !canManage ? `
-    ${s.shopsAvailable && !s.session.admin ? button("Choose a print shop", "open-shops", { cls: "outline", icon: "store" }) : ""}
-    ${shopCard(s, true)}${accountPrices(s)}` : "";
+  const alerts = !s.session.admin && s.mode !== "demo" ? pickupAlertSettings(s) : "";
+  const shops = !canManage ? accountShopList(s, directory) : "";
+  const shopSettings = s.session.admin && !canManage
+    ? button("Manage shop details & rates", "shop-settings", { cls: "outline", icon: "store", disabled: s.busy }) : "";
   const install = `<section class="card stack">
     <div class="row">${icon("phone", "big")}<h2>Install PrintEase on your phone</h2></div>
     <p class="small">Add a shortcut on Android or iPhone for quick access to PrintEase.</p>
@@ -108,39 +108,23 @@ function accountView(s) {
     ${button(s.session.admin ? "Switch to customer" : "Switch to administrator", "switch-role", { cls: "outline", disabled: s.busy })}
   </section>` : "";
   return `<div class="page-title"><div><h1>${s.session.admin ? "Account" : "Account & print guide"}</h1></div></div>
-    <div class="account-grid">${profile}${workspace}${alerts}${selectedShop}${install}${demo}</div>`;
+    <div class="account-grid">${profile}${workspace}${alerts}${shops}${shopSettings}${install}${demo}
+      <p class="span small">PDF, JPG, and PNG up to ${MAX_FILE_MB} MB per file. Export Word, PowerPoint, and Excel to PDF first.</p></div>`;
 }
 
 function pickupAlertSettings(s) {
   const push = s.push || {};
   return `<section class="card stack">
-    <h2>Pickup alerts from Nano</h2>
+    <h2>Pickup alerts</h2>
     <p class="small">${push.enabled ? "Alerts are enabled on this device." :
-      "Enable background pickup alerts from Nano Print Alangilan. On iPhone, install PrintEase from Safari first."}</p>
+      "Enable background pickup alerts for your print and service requests."}</p>
+    <p class="small">${s.scopedPushAvailable ? "This setting applies to all printing shops."
+      : "Background alerts are currently available for Nano Print Alangilan."}</p>
     ${button(push.enabled ? "Turn off alerts" : push.enabling ? "Enabling pickup alerts…" : "Enable pickup alerts", push.enabled ? "push-disable" : "push-enable",
       { cls: "outline", disabled: s.busy || push.syncing })}
     ${push.enabled ? button("Send a test alert", "push-test", { cls: "ghost", disabled: s.busy }) : ""}
     ${push.message ? `<p class="notice${push.error ? " error" : ""}" role="${push.error ? "alert" : "status"}">${e(push.message)}</p>` : ""}
     <small>Open Orders for the latest updates from your shops.</small>
-  </section>`;
-}
-
-function accountPrices(s) {
-  const shop = s.settings || defaultShop();
-  const rates = [
-    ["A4 / Letter · B&W", pesos(shop.rates.bw) + " / side"],
-    ["A4 / Letter · Color", pesos(shop.rates.color) + " / side"],
-    ["Legal paper", "+" + pesos(shop.rates.legalExtra) + " / side"]
-  ];
-  return `<section class="card stack">
-    <h2>Print rates</h2>
-    <p class="small">${shop.ratesConfirmed
-      ? "Shop-confirmed rates. Existing orders keep their estimate."
-      : "Sample estimates. The shop confirms the final price."}</p>
-    ${rates.map(([label, value]) => `<div class="price-line"><span>${label}</span><b>${value}</b></div>`).join("")}
-    <hr>
-    <p class="small">PDF, JPG, and PNG up to ${MAX_FILE_MB} MB per file. Export Word, PowerPoint, and Excel to PDF first.</p>
-    ${s.session.admin ? button("Manage shop details & rates", "shop-settings", { cls: "outline", icon: "store", disabled: s.busy }) : ""}
   </section>`;
 }
 

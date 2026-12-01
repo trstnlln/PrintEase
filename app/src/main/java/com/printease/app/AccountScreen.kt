@@ -26,7 +26,10 @@ fun AccountContent(
     onSignOut: () -> Unit,
     settings: ShopSettings = ShopSettings(),
     onSettings: () -> Unit = {},
-    shopMedia: ShopMedia? = null,
+    shops: List<PrintShop> = emptyList(),
+    shopMedia: Map<String, ShopMedia> = emptyMap(),
+    shopsError: String? = null,
+    shopsLoading: Boolean = false,
 ) {
     val context = LocalContext.current
     var showId by remember(session.uid) { mutableStateOf(false) }
@@ -68,30 +71,37 @@ fun AccountContent(
                 }
             }
         }
-        ShopCard(
-            settings,
-            Modifier.fillMaxWidth(),
-            if (session.admin) onSettings else null,
-            media = shopMedia,
-        )
-        Panel(Modifier.fillMaxWidth()) {
-            Text(
-                if (settings.ratesConfirmed) "Shop-confirmed rates" else "Print estimates",
-                style = MaterialTheme.typography.titleLarge,
-            )
-            if (!settings.ratesConfirmed)
-                Text(
-                    "Sample estimates. Confirm the actual printing price with the shop.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            DetailLine("A4 / Letter · B&W", "${pesos(settings.rates.bw)} / side")
-            DetailLine("A4 / Letter · Color", "${pesos(settings.rates.color)} / side")
-            DetailLine("Legal paper", "+${pesos(settings.rates.legalExtra)} / side")
-            Text(
-                "Selected pages × copies × rate per printed side. Duplex saves sheets. All selected pages use the same color mode. Your submitted quote stays saved if rates change.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (session.admin)
+        if (session.manageShops && !demo) {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("Printing shops", style = MaterialTheme.typography.titleLarge)
+                PressOutlinedButton(
+                    onSettings,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Manage printing shops")
+                }
+            }
+        } else {
+            val visibleShops =
+                if (session.admin || shops.isEmpty()) listOf(PrintShop(session.shopId, settings))
+                else shops.filterNot { it.archived }
+            Text("Printing shops", style = MaterialTheme.typography.titleLarge)
+            shopsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (shopsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            visibleShops.forEach { shop ->
+                key(shop.id) {
+                    ShopCard(
+                        shop.settings,
+                        Modifier.fillMaxWidth(),
+                        onEdit = if (session.admin) onSettings else null,
+                        stackActions = true,
+                        media = shopMedia[shop.id],
+                        showPrintRates = true,
+                    )
+                }
+            }
+            if (session.admin) {
                 PressOutlinedButton(
                     onSettings,
                     enabled = !busy,
@@ -99,6 +109,7 @@ fun AccountContent(
                 ) {
                     Text("Manage shop details & rates")
                 }
+            }
         }
         if (!demo && !session.admin) PickupAlertsCard()
         if (demo)

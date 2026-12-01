@@ -25,7 +25,7 @@ For the presentation, see the [Android phone and shop PC rehearsal](docs/VERIFIC
 
 ## Download the Android APK
 
-Download the [PrintEase 2.4.0 APK](https://raw.githubusercontent.com/trstnlln/PrintEase/v2.4.0/downloads/PrintEase-2.4.0.apk). Find compatibility and signing details in [GitHub Releases](https://github.com/trstnlln/PrintEase/releases). It is a debug-signed build for testing with the project's Firebase account. Google sign-in requires the APK signing fingerprint to be registered for the Android app in Firebase. Follow the [Google sign-in setup](docs/GOOGLE_SIGN_IN.md) to register it.
+Download the [PrintEase 2.4.1 APK](https://raw.githubusercontent.com/trstnlln/PrintEase/v2.4.1/downloads/PrintEase-2.4.1.apk). Find compatibility and signing details in [GitHub Releases](https://github.com/trstnlln/PrintEase/releases). It is a debug-signed build for testing with the project's Firebase account. Google sign-in requires the APK signing fingerprint to be registered for the Android app in Firebase. Follow the [Google sign-in setup](docs/GOOGLE_SIGN_IN.md) to register it.
 
 ## Open and run
 

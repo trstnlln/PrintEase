@@ -520,6 +520,15 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                         )
                 }
                 .await()
+            if (alert) {
+                try {
+                    HostedDocuments.notifyService(current.id, current.version + 1, session.shopId)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // The response and status stay available in the request.
+                }
+            }
         }
     }
 

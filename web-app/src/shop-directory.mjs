@@ -148,9 +148,10 @@ function directoryStatus(directory, disabled) {
 }
 
 function selectShopAction(state, shop, disabled) {
-  if (state.session.admin) return "";
-  if (shop.id === (state.shopId || "")) return '<span class="badge">Selected shop</span>';
-  return `<button class="button outline" data-action="select-shop" data-id="${e(shop.id)}" aria-label="Open ${e(shop.name)}" ${disabled}>${shop.archived ? "View past orders" : "Open shop"}</button>`;
+  if (state.session.admin || shop.id === (state.shopId || "")) return "";
+  const label = shop.archived ? "View past orders" : "Choose shop";
+  const accessibleLabel = shop.archived ? `View past orders at ${shop.name}` : `Choose ${shop.name}`;
+  return `<button class="button outline" data-action="select-shop" data-id="${e(shop.id)}" aria-label="${e(accessibleLabel)}" ${disabled}>${label}</button>`;
 }
 
 function shopTile(state, shop, disabled, selection = selectShopAction(state, shop, disabled)) {
@@ -209,14 +210,27 @@ export function homeShopList(state, directory, inbox) {
     const canRequest = !state.session.admin && shop.acceptingOrders && (!shop.id || state.scopedServicesAvailable) && offeredServices(shop).length;
     const service = canRequest ? `<button class="button outline" data-action="request-shop-service" data-id="${e(shop.id)}"
       aria-label="Request a service at ${e(shop.name)}" ${disabled}>Request a service</button>` : "";
-    const actions = selectShopAction(state, shop, disabled) + service;
     return shopCard({ settings: shop, shopId: shop.id, shopMedia: shop.media },
-      false, true, actions, state.session.admin ? undefined : queue);
+      false, true, service, state.session.admin ? undefined : queue);
   });
   return `<section class="stack home-shops" aria-labelledby="home-shops-title">
     <h2 id="home-shops-title">Print shops</h2>
     ${directoryStatus(directory, disabled)}
     ${cards.length ? `<div class="grid shop-list">${cards.join("")}</div>` : '<p class="muted">No shops are available right now.</p>'}
+  </section>`;
+}
+
+export function accountShopList(state, directory) {
+  const shops = state.shopsAvailable
+    ? listedShops(state, directory).filter(shop => !shop.archived)
+    : [{ ...state.settings, id: state.shopId || "", media: state.shopMedia }];
+  const disabled = state.busy || !state.online ? "disabled" : "";
+  return `<section class="span stack account-shops" aria-labelledby="account-shops-title">
+    <h2 id="account-shops-title">Printing shops</h2>
+    ${state.shopsAvailable ? directoryStatus(directory, disabled) : ""}
+    ${shops.length ? `<div class="grid">${shops.map(shop =>
+      shopCard({ settings: shop, shopId: shop.id, shopMedia: shop.media }, true)
+    ).join("")}</div>` : '<p class="muted">No shops are available right now.</p>'}
   </section>`;
 }
 

@@ -5,7 +5,7 @@ import { offeredServices } from "./service-catalog.mjs";
 import { printSequenceView, queueWorkspaceEnabled, queueWorkspaceView, queueStatusCard } from "./queue-workspace.mjs";
 import { shopCard, shopLocationUrl } from "./shop-card.mjs";
 import { requiresPaperQuote, paperLabel, printScaleLabel } from "./paper.mjs";
-import { addons, canAccept, reviewLabel, shopQueueGroups, shopQueueGroup } from "./review.mjs";
+import { addons, canAccept, reviewLabel, staffReviewLabel, shopQueueGroups, shopQueueGroup } from "./review.mjs";
 import { MAX_FILE_MB, greetingName, escapeHtml as e, pesos, estimate, terminal, dateLabel, filterOrders, defaultShop, pageLabel, orderTotal, collectionCode, pickupLabel } from "./model.mjs";
 
 export function installSteps() {
@@ -47,7 +47,7 @@ function orderCard(order, admin, shop = null, selected) {
       <span class="file-sub">${document}<br>${position}</span>
       ${pickup}${alerts}
     </span></span>
-    <span class="status-cell">${badge(reviewLabel(order))}</span>
+    <span class="status-cell">${badge(admin ? staffReviewLabel(order) : reviewLabel(order))}</span>
     <span class="order-amount">${price}</span>
     ${icon("right", "chevron")}
   </button>`;
@@ -319,7 +319,7 @@ function detailView(s, collectionCard = "") {
  const transitions={Pending:canAccept(o)?['Accepted','Rejected']:['Rejected'],Accepted:['Printing'],Printing:['Ready for Pickup'],'Ready for Pickup':['Completed']}[o.status]||[];
  const checklistPending = s.printToolsAvailable && o.status === 'Printing' &&
    (o.printedFiles?.length ?? 0) !== 1 + (o.attachments?.length ?? 0);
- return `<div class="page-title"><div><button class="text-action" data-action="back">${icon('back')} ${s.detailBack === 'history' ? 'Back to history' : admin ? 'Back to queue' : 'Back to orders'}</button><h1>${admin?'Request workspace':'Your print request'}</h1><p class="muted">${e(o.fileName)}${admin && s.shopsAvailable ? " · " + e(s.settings.name) : ""}</p></div>${admin ? badge(reviewLabel(o)) : ""}</div>
+ return `<div class="page-title"><div><button class="text-action" data-action="back">${icon('back')} ${s.detailBack === 'history' ? 'Back to history' : admin ? 'Back to queue' : 'Back to orders'}</button><h1>${admin?'Request workspace':'Your print request'}</h1><p class="muted">${e(o.fileName)}${admin && s.shopsAvailable ? " · " + e(s.settings.name) : ""}</p></div>${admin ? badge(staffReviewLabel(o)) : ""}</div>
  <div class="detail-grid"><div class="stack">
   ${admin ? collectionCard : customerOrderLead(s, o, collectionCard, disabled)}
   ${!admin && o.status === "Completed" ? collectionCard : ""}
@@ -352,7 +352,7 @@ function detailView(s, collectionCard = "") {
     </div>`).join("")}</div>` : ""}
   <small class="text-wrap">Request ID: ${e(o.id)}</small>
  </section>
- ${admin&&!closed?`<section class="card action-panel"><h3>Next step</h3><p class="small">${o.status==='Pending'?(canAccept(o) ? 'Review the PDF and print options before accepting.' : 'Finish the shop review and wait for approval before accepting.'):o.status==='Ready for Pickup'?'Check the customer’s collection code before handover.':checklistPending?'Mark every file printed in the checklist.':'Update the status as the job progresses.'}</p>${o.status==='Ready for Pickup'&&s.mode!=='demo'&&!s.shopId?`<button class="button outline" data-action="push-notify" data-id="${e(o.id)}" ${disabled?'disabled':''}>Send pickup alert</button>`:''}${transitions.map(next=>`<button class="button ${next==='Rejected'?'outline':''}" data-action="status" data-status="${next}" ${disabled || (next === 'Ready for Pickup' && checklistPending) ? 'disabled' : ''}>${next==='Accepted'?'Accept & assign queue':next==='Rejected'?'Reject request':next==='Completed'?'Verify collection':'Mark as '+next}</button>`).join('')}</section>`:!admin&&o.status==='Pending'?`<button class="button outline" data-action="status" data-status="Cancelled" ${disabled?'disabled':''}>Cancel request</button>`:''}
+ ${admin&&!closed?`<section class="card action-panel"><h3>Next step</h3><p class="small">${o.status==='Pending'?(canAccept(o) ? 'Review the PDF and print options before accepting.' : 'Finish the shop review and wait for approval before accepting.'):o.status==='Ready for Pickup'?'Check the customer’s collection code before handover.':checklistPending?'Mark every file printed in the checklist.':'Update the status as the job progresses.'}</p>${o.status==='Ready for Pickup'&&s.mode!=='demo'&&(!s.shopId||s.scopedPushAvailable)?`<button class="button outline" data-action="push-notify" data-id="${e(o.id)}" ${disabled?'disabled':''}>Send pickup alert</button>`:''}${transitions.map(next=>`<button class="button ${next==='Rejected'?'outline':''}" data-action="status" data-status="${next}" ${disabled || (next === 'Ready for Pickup' && checklistPending) ? 'disabled' : ''}>${next==='Accepted'?'Accept & assign queue':next==='Rejected'?'Reject request':next==='Completed'?'Verify collection':'Mark as '+next}</button>`).join('')}</section>`:!admin&&o.status==='Pending'?`<button class="button outline" data-action="status" data-status="Cancelled" ${disabled?'disabled':''}>Cancel request</button>`:''}
  <p class="small">Pay at pickup. An estimate helps you plan; the shop confirms the final price.</p>
  </aside></div>`;
 }

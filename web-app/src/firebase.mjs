@@ -42,6 +42,7 @@ class FirebaseBackend {
     this.staffManagementAvailable = false;
     this.staffDelegationAvailable = false;
     this.shopAlertsAvailable = false;
+    this.scopedPushAvailable = false;
     this.scopedServicesAvailable = false;
     this.shopCatalogAvailable = false;
     this.settingsError = null;
@@ -80,6 +81,7 @@ class FirebaseBackend {
       this.staffManagementAvailable = false;
       this.staffDelegationAvailable = false;
       this.shopAlertsAvailable = false;
+      this.scopedPushAvailable = false;
       this.scopedServicesAvailable = false;
       this.shopCatalogAvailable = false;
       this.queueStatus = null;
@@ -105,6 +107,7 @@ class FirebaseBackend {
       this.staffManagementAvailable = false;
       this.staffDelegationAvailable = false;
       this.shopAlertsAvailable = false;
+      this.scopedPushAvailable = false;
       this.scopedServicesAvailable = false;
       this.shopCatalogAvailable = false;
       this.queueStatus = null;
@@ -132,7 +135,7 @@ class FirebaseBackend {
       const [
         shopsAvailable, staffId, canArchive, nanoStaffAvailable,
         staffManagementAvailable, shopAlertsAvailable, staffDelegationAvailable,
-        scopedServicesAvailable, shopCatalogAvailable
+        scopedServicesAvailable, shopCatalogAvailable, scopedPushAvailable
       ] = await Promise.all([
         capability("multi-shop-v1"),
         timeout(getDocFromServer(assignmentRef), 6000).then(snap => snap.data()?.shopId, () => ""),
@@ -142,7 +145,8 @@ class FirebaseBackend {
         capability("shop-alerts-v1"),
         capability("staff-delegation-v1"),
         capability("scoped-services-v1"),
-        capability("shop-catalog-v1")
+        capability("shop-catalog-v1"),
+        capability("scoped-push-v1")
       ]);
       if (generation !== this.generation) return;
       const assignedNano = shopsAvailable && nanoStaffAvailable && staffId === NANO_SHOP_ID
@@ -171,6 +175,7 @@ class FirebaseBackend {
       this.staffManagementAvailable = staffManagementAvailable;
       this.staffDelegationAvailable = staffDelegationAvailable;
       this.shopAlertsAvailable = shopAlertsAvailable;
+      this.scopedPushAvailable = scopedPushAvailable;
       this.scopedServicesAvailable = scopedServicesAvailable;
       this.shopCatalogAvailable = shopCatalogAvailable;
       this.session = {
@@ -301,6 +306,7 @@ class FirebaseBackend {
       staffManagementAvailable: this.staffManagementAvailable,
       staffDelegationAvailable: this.staffDelegationAvailable,
       shopAlertsAvailable: this.shopAlertsAvailable,
+      scopedPushAvailable: this.scopedPushAvailable,
       scopedServicesAvailable: this.scopedServicesAvailable,
       shopCatalogAvailable: this.shopCatalogAvailable,
       orders: this.orders,
@@ -348,6 +354,24 @@ class FirebaseBackend {
   }
   refresh() {
     return this.bind(this.auth.currentUser);
+  }
+  async enrollPickupRecipient(shopId, request = null) {
+    const session = this.session;
+    if (!this.scopedPushAvailable || !session || session.admin || !validShopId(shopId)) return false;
+    const ref = doc(this.db, ...shopPath(shopId, "pickupRecipients", session.uid));
+    if ((await timeout(getDocFromServer(ref), 6000)).exists()) return true;
+    if (!request) {
+      const kinds = ["orders", "serviceRequests"];
+      const candidates = await Promise.all(kinds.map(async kind => {
+        const owned = query(collection(this.db, ...shopPath(shopId, kind)), where("ownerId", "==", session.uid), limit(1));
+        const snapshot = await timeout(getDocsFromServer(owned), 6000);
+        return snapshot.docs[0] ? { kind, id: snapshot.docs[0].id } : null;
+      }));
+      request = candidates.find(Boolean);
+    }
+    if (!request || this.session?.uid !== session.uid || this.auth.currentUser?.uid !== session.uid) return false;
+    await timeout(setDoc(ref, request), 6000);
+    return true;
   }
   async shops() {
     if (!this.shopsAvailable || !this.session) throw new Error("The shop directory is unavailable.");

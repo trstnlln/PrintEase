@@ -502,14 +502,14 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
 
     fun reviewOrder(id: String, action: ReviewAction, version: Long, note: String, quote: Long?) =
         action {
+            val shopId = requireNotNull(shop.value.session).shopId
             repository!!.reviewOrder(id, action, version, note, quote)
             if (
                 !BuildConfig.DEMO &&
-                    shop.value.session?.shopId == NANO_SHOP &&
                     action in listOf(ReviewAction.Quote, ReviewAction.RequestCorrection)
             ) {
                 try {
-                    HostedDocuments.notifyReady(id, version + 1)
+                    HostedDocuments.notifyReady(id, version + 1, shopId)
                 } catch (error: CancellationException) {
                     currentCoroutineContext().ensureActive()
                 } catch (_: Exception) {
@@ -636,14 +636,11 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
                 "Ask the customer for the matching collection code."
             }
         }
+        val shopId = requireNotNull(shop.value.session).shopId
         repository!!.transition(id, status, if (status == OrderStatus.Completed) "" else note)
-        if (
-            !BuildConfig.DEMO &&
-                shop.value.session?.shopId == NANO_SHOP &&
-                status == OrderStatus.Ready
-        ) {
+        if (!BuildConfig.DEMO && status == OrderStatus.Ready) {
             try {
-                val failed = HostedDocuments.notifyReady(id)
+                val failed = HostedDocuments.notifyReady(id, shopId = shopId)
                 if (failed) {
                     events.send(
                         "Marked ready. Some background alerts could not send; the customer can still check Orders."

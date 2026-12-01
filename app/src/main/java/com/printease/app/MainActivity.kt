@@ -12,13 +12,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
-    private var notification by mutableStateOf<Pair<String, String>?>(null)
+    private data class PickupTarget(val shop: String, val request: String, val service: Boolean)
+
+    private var notification by mutableStateOf<PickupTarget?>(null)
 
     private fun readNotification(intent: Intent) {
         val id = intent.getStringExtra("orderId") ?: return
         val shop = intent.getStringExtra("shopId") ?: NANO_SHOP
         if (validShopId(shop) && id.matches(Regex("[A-Za-z0-9_-]{1,128}"))) {
-            notification = shop to id
+            notification = PickupTarget(shop, id, intent.getBooleanExtra("serviceRequest", false))
         }
     }
 
@@ -49,14 +51,18 @@ class MainActivity : ComponentActivity() {
             PrintEaseTheme(dark = dark) {
                 val model: PrintViewModel = viewModel()
                 val state by model.shop.collectAsStateWithLifecycle()
-                LaunchedEffect(notification, state.session, state.shops) {
-                    val (shop, order) = notification ?: return@LaunchedEffect
+                val busy by model.busy.collectAsStateWithLifecycle()
+                LaunchedEffect(notification, state.session, state.shops, busy) {
+                    if (busy) return@LaunchedEffect
+                    val (shop, order, service) = notification ?: return@LaunchedEffect
                     val session = state.session ?: return@LaunchedEffect
                     if (session.admin) notification = null
                     else if (session.shopId == shop || state.shops.any { it.id == shop }) {
                         if (session.shopId != shop) model.selectShop(shop, "orders")
                         if (model.shop.value.session?.shopId == shop) {
-                            model.openOrder(order)
+                            if (service)
+                                model.openDeskAlert(DeskAlert("serviceRequests", order, 0, shop))
+                            else model.openOrder(order)
                             notification = null
                         }
                     }

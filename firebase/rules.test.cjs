@@ -26,6 +26,38 @@ test('only customers and assigned staff can read Nano orders', async () => {
   await assertSucceeds(getDoc(doc(nano().firestore(),'orders/private')));
   await assertFails(getDoc(doc(admin().firestore(),'orders/private')));
 });
+test('scoped pickup alerts require a customer-owned request and an assignment at that shop', async () => {
+  const giga = 'aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
+  const otherShop = 'bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+  const customer = env.authenticatedContext('pickup-student').firestore();
+  const staff = env.authenticatedContext('pickup-staff').firestore();
+  const outsider = env.authenticatedContext('pickup-outsider').firestore();
+  const recipients = `shops/${giga}/pickupRecipients/pickup-student`;
+  const subscriptions = 'users/pickup-student/pushSubscriptions';
+  const device = 'a'.repeat(64);
+  const receipt = `shops/${giga}/orders/job/pushDeliveries/${device}`;
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'shopStaff/pickup-staff'), {shopId:giga});
+    await setDoc(doc(db, 'shopStaff/pickup-outsider'), {shopId:otherShop});
+    await setDoc(doc(db, `shops/${giga}/orders/job`), {ownerId:'pickup-student',status:'Ready for Pickup'});
+    await setDoc(doc(db, `shops/${otherShop}/orders/job`), {ownerId:'another-customer',status:'Ready for Pickup'});
+  });
+  await assertSucceeds(setDoc(doc(customer, subscriptions, device), {
+    endpoint:'https://web.push.apple.com/device',
+    keys:{p256dh:'a'.repeat(87),auth:'b'.repeat(22)},updatedAt:Date.now()
+  }));
+  await assertFails(getDocs(collection(staff, subscriptions)));
+  await assertFails(setDoc(doc(staff, recipients), {kind:'orders',id:'job'}));
+  await assertFails(setDoc(doc(customer, `shops/${otherShop}/pickupRecipients/pickup-student`), {kind:'orders',id:'job'}));
+  await assertSucceeds(setDoc(doc(customer, recipients), {kind:'orders',id:'job'}));
+  await assertSucceeds(getDocs(collection(staff, subscriptions)));
+  await assertFails(getDocs(collection(outsider, subscriptions)));
+  await assertFails(getDocs(collection(admin().firestore(), subscriptions)));
+  await assertFails(deleteDoc(doc(staff, subscriptions, device)));
+  await assertSucceeds(setDoc(doc(staff, receipt), {state:'sent',updatedAt:Date.now()}));
+  await assertFails(getDoc(doc(outsider, receipt)));
+});
 test('assigned staff can page through closed orders in their own shop', async () => {
   const { equal, deepEqual } = require('node:assert/strict');
   const shop = 'dddddddd-0000-4000-a000-dddddddddddd';

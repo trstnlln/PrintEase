@@ -518,9 +518,10 @@ fun OrderCard(order: PrintOrder, admin: Boolean, onClick: () -> Unit, shopName: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (order.reviewStatus != order.status.label) {
+                val label = if (admin) order.staffReviewStatus else order.reviewStatus
+                if (label != order.status.label) {
                     Text(
-                        order.reviewStatus,
+                        label,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )

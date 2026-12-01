@@ -79,6 +79,19 @@ val PrintOrder.reviewStatus: String
             review?.stage?.title ?: status.label
         else status.label
 
+internal val PrintOrder.needsQuote: Boolean
+    get() =
+        status == OrderStatus.Pending &&
+            review?.stage in setOf(ReviewStage.Submitted, ReviewStage.Revised, ReviewStage.Declined)
+
+internal val PrintOrder.staffReviewStatus: String
+    get() =
+        when {
+            needsQuote -> "Needs quote"
+            status == OrderStatus.Pending && review == null -> "Review & accept"
+            else -> reviewStatus
+        }
+
 fun PrintOrder.updateReview(
     session: Session,
     action: ReviewAction,

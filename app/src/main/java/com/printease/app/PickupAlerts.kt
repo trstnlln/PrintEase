@@ -141,6 +141,7 @@ object PickupAlerts {
         stage: ReviewStage? = null,
         version: Long? = null,
         shopId: String = NANO_SHOP,
+        serviceRequest: Boolean = false,
     ) {
         if (
             BuildConfig.DEMO ||
@@ -150,19 +151,27 @@ object PickupAlerts {
                 owner(context) != ownerId
         )
             return
-        val orderKey = scopedReadKey(shopId, orderId)
+        val orderKey = scopedReadKey(shopId, if (serviceRequest) "service/$orderId" else orderId)
         val delivered =
             if (stage == null) "seen:$ownerId:$orderKey"
             else "seen:$ownerId:$orderKey:${stage.key}:$version"
         val (title, message) =
-            when (stage) {
-                ReviewStage.Quoted ->
-                    "Approve your print quote" to "Open PrintEase to review the shop’s price."
-                ReviewStage.Correction ->
-                    "The shop requested a correction" to
-                        "Open PrintEase to see what needs to change."
-                else -> "Your prints are ready" to "Open PrintEase for pickup details."
-            }
+            if (serviceRequest) {
+                if (stage == ReviewStage.Quoted) {
+                    "Review your service quote" to
+                        "Open PrintEase to see the price and pickup time."
+                } else {
+                    "Your service request is ready" to "Open PrintEase for pickup details."
+                }
+            } else
+                when (stage) {
+                    ReviewStage.Quoted ->
+                        "Approve your print quote" to "Open PrintEase to review the shop’s price."
+                    ReviewStage.Correction ->
+                        "The shop requested a correction" to
+                            "Open PrintEase to see what needs to change."
+                    else -> "Your prints are ready" to "Open PrintEase for pickup details."
+                }
         synchronized(this) {
             if (prefs(context).getBoolean(delivered, false)) return
             prefs(context).edit().putBoolean(delivered, true).apply()
@@ -175,6 +184,7 @@ object PickupAlerts {
             Intent(context, MainActivity::class.java)
                 .putExtra("orderId", orderId)
                 .putExtra("shopId", shopId)
+                .putExtra("serviceRequest", serviceRequest)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending =
             PendingIntent.getActivity(
@@ -280,6 +290,30 @@ class PickupWorker(context: Context, parameters: WorkerParameters) :
                                             }
                                         }
                                     }
+                                }
+                                val services =
+                                    withTimeout(15000) {
+                                        db.shopCollection(shopId, "serviceRequests")
+                                            .whereEqualTo("ownerId", uid)
+                                            .whereIn("status", listOf("Quoted", "Ready for pickup"))
+                                            .limit(100)
+                                            .get(com.google.firebase.firestore.Source.SERVER)
+                                            .await()
+                                    }
+                                for (document in services.documents) {
+                                    val stage =
+                                        ReviewStage.Quoted.takeIf {
+                                            document.getString("status") == "Quoted"
+                                        }
+                                    PickupAlerts.show(
+                                        context,
+                                        uid,
+                                        document.id,
+                                        stage,
+                                        document.getLong("version"),
+                                        shopId,
+                                        serviceRequest = true,
+                                    )
                                 }
                                 false
                             } catch (error: CancellationException) {

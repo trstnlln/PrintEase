@@ -14,7 +14,7 @@ const encode=value=>typeof value==='string'?{stringValue:value}:typeof value==='
 const decode=value=>value?.stringValue??(value?.integerValue!==undefined?Number(value.integerValue):value?.mapValue?Object.fromEntries(Object.entries(value.mapValue.fields||{}).map(([key,item])=>[key,decode(item)])):null);
 const documentValue=doc=>Object.fromEntries(Object.entries(doc.fields||{}).map(([key,value])=>[key,decode(value)]));
 
-export function createPushApi({authorize,administrator,firestore,json,fail,origin,now,fetchImpl}){
+export function createPushApi({authorize,shopOperator,firestore,json,fail,origin,now,fetchImpl}){
  async function body(request){
   if((request.headers.get('Content-Type')||'').split(';')[0]!=='application/json')fail(415,'push/invalid-request','Use a valid notification request.');
   if(!request.body)fail(400,'push/invalid-request','The notification request is empty.');
@@ -84,7 +84,7 @@ export function createPushApi({authorize,administrator,firestore,json,fail,origi
    const [{ headers }, payload, topic] = await Promise.all([
     vapidHeaders(item.subscription, vapid),
     encryptNotification(item.subscription, new TextEncoder().encode(JSON.stringify(message)), { pad: false }),
-    hash(message.orderId || 'test')
+    hash((message.shopId || '') + '/' + (message.orderId || 'test'))
    ]);
    stage = 'transport';
    const response = await fetchImpl(item.subscription.endpoint, {
@@ -103,6 +103,7 @@ export function createPushApi({authorize,administrator,firestore,json,fail,origi
     return 'failed';
    }
    if (response.status === 404 || response.status === 410) {
+    if (message.shopId && message.shopId !== 'nano') return 'expired';
     stage = 'subscription-cleanup';
     const removed = await firestore(user, 'users/' + encodeURIComponent(message.ownerId) + '/pushSubscriptions/' + item.id, { method: 'DELETE' });
     if (!removed.response.ok && removed.response.status !== 404) report(stage, provider, removed.response.status);
@@ -158,14 +159,19 @@ export function createPushApi({authorize,administrator,firestore,json,fail,origi
    await save(user,'users/'+encodeURIComponent(user.uid)+'/pushSubscriptions/'+id,{endpoint:subscription.endpoint,keys:{p256dh:subscription.keys.p256dh,auth:subscription.keys.auth},updatedAt:now()});
    return json({id,enabled:true});
   }
-  const ready = /^\/api\/push\/notify\/([A-Za-z0-9_-]{1,128})$/.exec(path);
-  const review = /^\/api\/push\/review\/([A-Za-z0-9_-]{1,128})\/(0|[1-9][0-9]{0,9})$/.exec(path);
-  const service = /^\/api\/push\/service\/(service-[a-f0-9-]{36})\/(0|[1-9][0-9]{0,9})$/.exec(path);
+  const scoped = /^\/api\/push\/shops\/([a-f0-9-]{36})\/(.*)$/.exec(path);
+  const shopId = scoped?.[1];
+  const action = scoped ? '/api/push/' + scoped[2] : path;
+  const ready = /^\/api\/push\/notify\/([A-Za-z0-9_-]{1,128})$/.exec(action);
+  const review = /^\/api\/push\/review\/([A-Za-z0-9_-]{1,128})\/(0|[1-9][0-9]{0,9})$/.exec(action);
+  const service = /^\/api\/push\/service\/(service-[a-f0-9-]{36})\/(0|[1-9][0-9]{0,9})$/.exec(action);
   if ((ready || review || service) && request.method === 'POST') {
-   if (!await administrator(user)) fail(403, 'push/access-denied', 'Only the shop can send order alerts.');
+   if (!await shopOperator(user, shopId)) fail(403, 'push/access-denied', 'Only the assigned shop can send order alerts.');
    const orderId = (ready || review || service)[1];
    const collection = service ? 'serviceRequests' : 'orders';
-   const {response,data} = await firestore(user, collection + '/' + orderId);
+   const prefix = shopId ? 'shops/' + shopId + '/' : '';
+   const orderPath = prefix + collection + '/' + orderId;
+   const {response,data} = await firestore(user, orderPath);
    if (!response.ok) fail(404, 'push/order-missing', 'The request is unavailable. Refresh the queue.');
    const order = documentValue(data);
    if (typeof order.ownerId !== 'string' || !order.ownerId || /[\/\\]/.test(order.ownerId)) {
@@ -188,12 +194,17 @@ export function createPushApi({authorize,administrator,firestore,json,fail,origi
     }
     type = order.status === 'Quoted' ? 'service-quote' : 'service-ready';
    }
+   if (shopId) {
+    const recipient = await firestore(user, prefix + 'pickupRecipients/' + encodeURIComponent(order.ownerId));
+    if (recipient.response.status === 404) return json(summarize([]));
+    if (!recipient.response.ok) fail(503,'push/setup-needed','The status is saved, but pickup alerts need setup.');
+   }
    const devices = await subscriptions(user, order.ownerId);
-   const message = { type, ownerId: order.ownerId, orderId };
+   const message = { type, ownerId: order.ownerId, orderId, shopId: shopId || 'nano' };
    const results = await Promise.all(devices.map(async item => {
     const version = (review || service)?.[2];
     const key = version ? await hash(item.id + ':' + type + ':' + version) : item.id;
-    return send(user, env, item, message, collection + '/' + orderId + '/pushDeliveries/' + key);
+    return send(user, env, item, message, orderPath + '/pushDeliveries/' + key);
    }));
    return json(summarize(results));
   }

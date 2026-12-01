@@ -18,17 +18,20 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
  };
  if(!Object.hasOwn(content,message.type)||typeof message.ownerId!=='string'||await pushOwner()!==message.ownerId)return;
  if(message.type!=='test'&&!/^[A-Za-z0-9_-]{1,128}$/.test(message.orderId||''))return;
+ if(message.shopId!==undefined&&(typeof message.shopId!=='string'||!/^(?:nano|[a-f0-9-]{36})$/.test(message.shopId)))return;
  const [title, body] = content[message.type];
+ const route=message.type.startsWith('service-')?'service-detail':'detail';
+ const requestPath=message.shopId?'/#pickup/'+message.shopId+'/'+route+'/'+message.orderId:'/#'+route+'/'+message.orderId;
  await self.registration.showNotification(title,{
   body,
-  icon:'/assets/touch-icon.png',badge:'/assets/touch-icon.png',tag:message.type==='test'?'printease-test':'printease-'+message.type+'-'+message.orderId,
-  data:{path:message.type==='test'?'/#account':'/#'+(message.type.startsWith('service-')?'service-detail':'detail')+'/'+encodeURIComponent(message.orderId)}
+  icon:'/assets/touch-icon.png',badge:'/assets/touch-icon.png',tag:message.type==='test'?'printease-test':'printease-'+message.type+'-'+(message.shopId?message.shopId+'-':'')+message.orderId,
+  data:{path:message.type==='test'?'/#account':requestPath}
  });
 })()));
 self.addEventListener('notificationclick',event=>{
  event.notification.close();
  const path=event.notification.data?.path;
- if(typeof path!=='string'||!/^\/#(?:account|(?:detail|service-detail)\/[A-Za-z0-9_-]{1,128})$/.test(path))return;
+ if(typeof path!=='string'||!/^\/#(?:account|(?:pickup\/(?:nano|[a-f0-9-]{36})\/)?(?:detail|service-detail)\/[A-Za-z0-9_-]{1,128})$/.test(path))return;
  event.waitUntil((async()=>{
   const url=new URL(path,self.location.origin).href;
   const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});

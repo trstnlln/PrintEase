@@ -129,6 +129,10 @@ fun PrintEase(
     val alertShops =
         if (customerId != null) directoryIds + session!!.shopId
         else if (session != null && !session.manageShops) setOf(session.shopId) else emptySet()
+    val currentShopId by rememberUpdatedState(session?.shopId)
+    val currentRoute by rememberUpdatedState(route)
+    val currentOrder by rememberUpdatedState(selected)
+    val currentService by rememberUpdatedState(selectedService)
     LaunchedEffect(session?.uid, session?.admin, alertShops, refreshVersion) {
         if (session == null || alertShops.isEmpty()) {
             deskAlerts = emptyList()
@@ -137,8 +141,39 @@ fun PrintEase(
                 alertShops.map { id ->
                     model.serviceDesk.alerts(session.copy(shopId = id)).catch { emit(emptyList()) }
                 }
+            var previous: List<DeskAlert>? = null
             combine(watch) { lists -> lists.asList().flatten().sortedByDescending { it.time } }
-                .collect { deskAlerts = it }
+                .collect { alerts ->
+                    val known = previous
+                    previous = alerts
+                    deskAlerts = alerts
+                    val incoming =
+                        known?.let { before ->
+                            alerts.firstOrNull { alert ->
+                                val open =
+                                    currentShopId == alert.shopId &&
+                                        (alert.kind == "orders" &&
+                                            currentRoute == "order-messages" &&
+                                            alert.id == currentOrder ||
+                                            alert.kind == "serviceRequests" &&
+                                                currentRoute == "services" &&
+                                                alert.id == currentService)
+                                !open && alert !in before
+                            }
+                        }
+                    if (incoming != null)
+                        launch {
+                            snackbar.showSnackbar(
+                                when {
+                                    session.admin ->
+                                        "New customer message. Open Needs reply to view it."
+                                    incoming.kind == "orders" -> "New message from your print shop."
+                                    else -> "New service update from your print shop."
+                                },
+                                duration = SnackbarDuration.Long,
+                            )
+                        }
+                }
         }
     }
     var allCustomerOrders by remember(customerId) { mutableStateOf(emptyList<PrintOrder>()) }
@@ -157,6 +192,17 @@ fun PrintEase(
             } catch (_: Exception) {
                 // Bundled shop images and the last successful media list remain available.
             }
+        }
+    }
+    val staffQueue =
+        session?.takeIf { it.admin && !it.manageShops && route in listOf("home", "orders") }
+    var staffServices by remember(staffQueue) { mutableStateOf(emptyList<ServiceRequest>()) }
+    LaunchedEffect(staffQueue, refreshVersion) {
+        if (staffQueue != null) {
+            model.serviceDesk
+                .requests(staffQueue)
+                .catch { emit(emptyList()) }
+                .collect { staffServices = it }
         }
     }
     val mainRoute = route in listOf("home", "orders", "account")
@@ -532,7 +578,10 @@ fun PrintEase(
                         model::demoLogin,
                         { signOut = true },
                         settings = state.settings,
-                        shopMedia = shopMedia[session.shopId],
+                        shops = state.shops,
+                        shopMedia = shopMedia,
+                        shopsError = state.directoryError,
+                        shopsLoading = state.directoryLoading,
                         onSettings = {
                             model.navigate(if (session.manageShops) "shops" else "settings")
                         },
@@ -564,11 +613,19 @@ fun PrintEase(
                         onShopServices = { model.selectShop(it, "new-service") },
                         onHistory = { model.navigate("history") },
                         inbox = {
-                            if (deskAlerts.isNotEmpty())
+                            if (session.admin) {
+                                StaffQueuePriorities(
+                                    state.orders,
+                                    staffServices,
+                                    deskAlerts,
+                                    session.shopId,
+                                    model::openShopOrder,
+                                    model::openDeskAlert,
+                                )
+                            } else if (deskAlerts.isNotEmpty())
                                 Panel(Modifier.fillMaxWidth()) {
                                     Text(
-                                        if (session.admin) "Needs reply · ${deskAlerts.size}"
-                                        else "Unread updates · ${deskAlerts.size}",
+                                        "Unread updates · ${deskAlerts.size}",
                                         style = MaterialTheme.typography.titleLarge,
                                     )
                                     for (alert in deskAlerts) {

@@ -154,7 +154,7 @@ service cloud.firestore {
       allow get: if signedIn() && capability in [
         'print-review-v1','print-custom-addon-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2',
         'pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1','staff-management-v1','shop-alerts-v1',
-        'staff-delegation-v1','scoped-services-v1','shop-catalog-v1'
+        'staff-delegation-v1','scoped-services-v1','shop-catalog-v1','scoped-push-v1'
       ];
     }
     function validOrder(d,orderId) {
@@ -733,6 +733,27 @@ service cloud.firestore {
         (admin() ? true : assignedToShop(shopId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived']))
         && validSettingsEdit(request.resource.data,resource.data,shopId) && preservesArchivedShop()
         && request.resource.data.version == resource.data.version + 1 && request.resource.data.retentionDays == 0;
+      match /pickupRecipients/{uid} {
+        function ownsRequest(d) {
+          return d.keys().hasOnly(['kind','id'])
+            && d.kind in ['orders','serviceRequests'] && d.id is string
+            && d.id.matches('^[A-Za-z0-9_-]{1,128}$')
+            && get(/databases/$(database)/documents/shops/$(shopId)/$(d.kind)/$(d.id)).data.ownerId == uid;
+        }
+        allow get: if requestAccess() && (request.auth.uid == uid || shopStaff(shopId));
+        allow create, update: if shopId.matches('^[a-f0-9-]{36}$') && requestAccess()
+          && request.auth.uid == uid && ownsRequest(request.resource.data);
+      }
+      match /{kind}/{id}/pushDeliveries/{deviceId} {
+        function canTrack() {
+          return kind in ['orders','serviceRequests'] && shopStaff(shopId)
+            && deviceId.matches('^[a-f0-9]{64}$');
+        }
+        allow get: if canTrack();
+        allow create, update: if canTrack()
+          && request.resource.data.keys().hasOnly(['state','updatedAt'])
+          && request.resource.data.state == 'sent' && recent(request.resource.data.updatedAt);
+      }
       match /orders/{orderId} {
         allow get: if requestAccess() && (!exists(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId))
           || resource.data.ownerId == request.auth.uid || shopStaff(shopId));
@@ -858,7 +879,13 @@ service cloud.firestore {
         && recent(request.resource.data.updatedAt);
     }
     match /users/{uid}/pushSubscriptions/{deviceId} {
-      allow read, delete: if signedIn() && (request.auth.uid == uid || nanoOperator());
+      function recipientAtAssignedShop() {
+        let assignment = /databases/$(database)/documents/shopStaff/$(request.auth.uid);
+        return exists(assignment) && get(assignment).data.shopId != 'nano'
+          && !admin() && exists(/databases/$(database)/documents/shops/$(get(assignment).data.shopId)/pickupRecipients/$(uid));
+      }
+      allow read: if signedIn() && (request.auth.uid == uid || nanoOperator() || recipientAtAssignedShop());
+      allow delete: if signedIn() && (request.auth.uid == uid || nanoOperator());
       allow create, update: if signedIn() && request.auth.uid == uid
         && deviceId.matches('^[a-f0-9]{64}$')
         && request.resource.data.keys().hasOnly(['endpoint','keys','updatedAt'])

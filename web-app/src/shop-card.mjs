@@ -57,6 +57,21 @@ export function shopArtwork(shop, shopId, media, wide = false) {
   </div>`;
 }
 
+function shopRates(shop, shopId) {
+  const rates = [
+    ["A4 / Letter · B&W", pesos(shop.rates.bw)],
+    ["A4 / Letter · Color", pesos(shop.rates.color)],
+    ["Legal paper surcharge", "+" + pesos(shop.rates.legalExtra)]
+  ];
+  return `<details class="shop-rates">
+    <summary class="button outline" id="shop-rates-${e(shopId || 'nano')}">Print rates</summary>
+    <div class="shop-rate-details">
+      <p class="small">${shop.ratesConfirmed ? "Shop-confirmed rates." : "Sample estimates. The shop confirms the final price."}</p>
+      ${rates.map(([label, value]) => `<div class="price-line"><span>${label}</span><b>${value} / side</b></div>`).join("")}
+    </div>
+  </details>`;
+}
+
 export function shopCard(s, account = false, home = false, selection = "", queue) {
  const shop=s.settings||defaultShop();
  const generic=shop.name==='Nearby print shop'&&shop.address==='Near BSU Alangilan campus';
@@ -68,7 +83,7 @@ export function shopCard(s, account = false, home = false, selection = "", queue
    <span class="availability ${shop.acceptingOrders ? "" : "paused"}">${shop.acceptingOrders ? "Accepting online requests" : "Online requests paused"}</span></div>`;
  const details = `<div class="shop-details"><p>${e(shop.address)}</p><div class="shop-hours">${icon('clock')}
    <span><strong>${open === null ? "Pickup hours" : open ? "Open for pickup" : "Closed for pickup"}</strong><br>${e(shop.pickupHours)}</span></div>
-   ${shop.ratesConfirmed ? `<small>B&W ${pesos(shop.rates.bw)} · Color ${pesos(shop.rates.color)} per A4 / Letter side</small>` : ""}
+   ${shop.ratesConfirmed && !account ? `<small>B&W ${pesos(shop.rates.bw)} · Color ${pesos(shop.rates.color)} per A4 / Letter side</small>` : ""}
    <small>Collect and pay at the shop near campus.</small></div>`;
  const actions = `<div class="shop-actions">${selection}<a class="button outline" href="${e(mapsUrl)}" target="_blank" rel="noopener noreferrer">${icon('location')}${generic?'Find shops near campus':'View location'}</a>${shop.contactEmail?`<a class="button ${home && !selection ? "outline" : "ghost"}" href="mailto:${encodeURIComponent(shop.contactEmail)}">Email shop</a>`:''}${shop.facebookUrl?`<a class="button ghost" href="${e(shop.facebookUrl)}" target="_blank" rel="noopener noreferrer">Facebook</a>`:''}</div>`;
  const services = shopServices(shop, s.shopId, isNanoPrint);
@@ -78,7 +93,7 @@ export function shopCard(s, account = false, home = false, selection = "", queue
      <div class="shop-info">${details}${queueSummary}</div>`
    : `${shopMark}<div class="shop-info">${heading}${details}${queueSummary}${services}</div>`;
  return `<section class="card shop-card ${account ? "" : "shop-overview"}${isNanoPrint ? " shop-card--branded" : ""}
-   ${home ? " shop-card--home" : ""}">${content}${actions}${home ? services : ""}</section>`;
+   ${home ? " shop-card--home" : ""}">${content}${account ? shopRates(shop, s.shopId) : ""}${actions}${home ? services : ""}</section>`;
 }
 
 function shopQueueSummary(queue) {

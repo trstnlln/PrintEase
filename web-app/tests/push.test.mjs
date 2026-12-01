@@ -8,6 +8,7 @@ import {createWorker} from '../worker/index.mjs';
 import {allowedPushEndpoint,validSubscription} from '../worker/push.mjs';
 
 const origin='https://test.printease.example',projectId='demo-printease';
+const giga='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
 const token=uid=>'e30.'+btoa(JSON.stringify({sub:uid,aud:projectId,iss:`https://securetoken.google.com/${projectId}`,exp:9999999999}))+'.signature';
 const b64=value=>Buffer.from(value).toString('base64url');
 async function fixture(){
@@ -28,6 +29,7 @@ async function fixture(){
   const path=url.split('/documents/')[1];
   if(path==='admins/platform-admin')return Response.json({fields:{enabled:{booleanValue:true}}});
   if(path==='shopStaff/nano-staff')return Response.json({fields:{shopId:{stringValue:'nano'}}});
+  if(path==='shopStaff/giga-staff')return Response.json({fields:{shopId:{stringValue:giga}}});
   if(path?.startsWith('admins/'))return new Response('{}',{status:404});
   if(path==='orders/job')return Response.json({fields:{ownerId:{stringValue:'student'},status:{stringValue:state.status},
    ...(state.review?{review:{mapValue:{fields:{stage:{stringValue:state.review.stage},version:{integerValue:String(state.review.version)}}}}}:{})}});
@@ -139,6 +141,24 @@ test('only the shop can alert the customer about a current service quote', async
  assert.ok([...f.state.documents.keys()].some(path => path.startsWith('serviceRequests/' + id + '/pushDeliveries/')));
 });
 
+test('Gigaprint pickup delivery is scoped to its staff, orders and receipts',async()=>{
+ const f=await fixture();
+ await f.call('subscriptions',{body:f.subscription});
+ const prefix='shops/'+giga+'/';
+ const route=prefix+'notify/job';
+ f.state.documents.set(prefix+'orders/job',{fields:{
+  ownerId:{stringValue:'student'},status:{stringValue:'Ready for Pickup'}
+ }});
+ for (const uid of ['student','platform-admin','nano-staff']) assert.equal((await f.call(route,{uid})).status,403);
+ assert.equal((await (await f.call(route,{uid:'giga-staff'})).json()).devices,0);
+ f.state.documents.set(prefix+'pickupRecipients/student',{fields:{kind:{stringValue:'orders'},id:{stringValue:'job'}}});
+ assert.equal((await (await f.call(route,{uid:'giga-staff'})).json()).sent,1);
+ assert.equal((await (await f.call(route,{uid:'giga-staff'})).json()).already,1);
+ assert.equal((await (await f.call('notify/job',{uid:'nano-staff'})).json()).sent,1);
+ assert.equal(f.state.sent.length,2);
+ assert.ok([...f.state.documents.keys()].some(path=>path.startsWith(prefix+'orders/job/pushDeliveries/')));
+});
+
 test('service worker displays generic alerts only for the current opted-in account',async()=>{
  const listeners={},shown=[];const self={addEventListener:(type,fn)=>listeners[type]=fn,location:{origin},registration:{showNotification:async(...args)=>shown.push(args)}};
  vm.runInNewContext(await readFile(new URL('../src/push-worker.js',import.meta.url),'utf8'),{self,indexedDB,URL});
@@ -151,7 +171,10 @@ test('service worker displays generic alerts only for the current opted-in accou
  assert.equal(shown[1][1].data.path,'/#detail/quote-job');
  await push({type:'service-quote',ownerId:'student',orderId:'service-12345678-1234-1234-1234-123456789012'});
  assert.match(shown[2][1].data.path, /^\/#service-detail\//);
- await db.remove('settings','push-owner');await push({type:'ready',ownerId:'student',orderId:'job'});assert.equal(shown.length,3);
+ await push({type:'ready',ownerId:'student',orderId:'job',shopId:giga});
+ assert.equal(shown[3][1].data.path,'/#pickup/'+giga+'/detail/job');
+ assert.notEqual(shown[3][1].tag,shown[0][1].tag);
+ await db.remove('settings','push-owner');await push({type:'ready',ownerId:'student',orderId:'job'});assert.equal(shown.length,4);
 });
 
 test('browser permission starts from the user gesture, push registration retries once, and account switching clears alerts',async t=>{
