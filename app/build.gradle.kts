@@ -71,7 +71,12 @@ dependencies {
 tasks.withType<Test>().configureEach {
     systemProperty("robolectric.logging.enabled", "true")
     systemProperty("roborazzi.test.record", "true")
-    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    val sdkRepository = if (System.getenv("GITHUB_ACTIONS") == "true") {
+        "https://maven-central.storage-download.googleapis.com/maven2"
+    } else {
+        "https://repo.maven.apache.org/maven2"
+    }
+    systemProperty("robolectric.dependency.repo.url", sdkRepository)
     systemProperty("user.home", File(gradle.gradleUserHomeDir, "test-home").apply { mkdirs() }.absolutePath)
     systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "caches/robolectric").absolutePath)
     // Honor a developer's configured JVM proxy/CA settings in test workers too.
