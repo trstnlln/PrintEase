@@ -25,11 +25,11 @@ For the presentation, see the [Android phone and shop PC rehearsal](docs/VERIFIC
 
 ## Download the Android APK
 
-Choose the live Kotlin APK under [GitHub Releases](https://github.com/trstnlln/PrintEase/releases). It is a debug-signed build for testing with the project's Firebase account. Google sign-in requires the APK signing fingerprint to be registered for the Android app in Firebase. Follow the [Google sign-in setup](docs/GOOGLE_SIGN_IN.md) to register it.
+Download the [PrintEase 2.3.1 APK](https://raw.githubusercontent.com/trstnlln/PrintEase/main/downloads/PrintEase-2.3.1.apk). Find compatibility and signing details in [GitHub Releases](https://github.com/trstnlln/PrintEase/releases). It is a debug-signed build for testing with the project's Firebase account. Google sign-in requires the APK signing fingerprint to be registered for the Android app in Firebase. Follow the [Google sign-in setup](docs/GOOGLE_SIGN_IN.md) to register it.
 
 ## Open and run
 
-This Kotlin version is on the **`kotlin-native` branch**. In an existing clone:
+The **`main`** and **`kotlin-native`** branches contain the Kotlin app for this release. In an existing clone:
 
 ```sh
 git fetch origin

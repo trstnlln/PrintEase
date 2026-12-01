@@ -1,7 +1,7 @@
 name: Verify PrintEase
 on:
   push:
-    branches: [kotlin-native]
+    branches: [main, kotlin-native]
   pull_request:
 concurrency:
   group: verify-${{ github.event.pull_request.head.ref || github.ref_name }}
