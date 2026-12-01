@@ -1,0 +1,326 @@
+.print-queue {
+  --queue-gap: clamp(1rem, 1.6vw, 1.5rem);
+  --queue-card-padding: clamp(1rem, 1.8vw, 1.5rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--queue-gap);
+  container-type: inline-size;
+}
+
+.print-queue > :is(.page-title, .notice, .footnote),
+.print-queue .history-link {
+  margin: 0;
+}
+
+.queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.queue-actions .button {
+  min-height: 3rem;
+  text-align: center;
+}
+
+.queue-sequence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--queue-gap);
+}
+.queue-sequence > .card {
+  min-width: 0;
+  gap: 0.75rem;
+  padding: var(--queue-card-padding);
+}
+.queue-sequence h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.125rem;
+}
+.queue-sequence-order {
+  display: grid;
+  gap: 0.125rem;
+  padding: 0.75rem;
+  border-radius: 0.75rem;
+  background: var(--soft);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.queue-sequence-order:hover strong {
+  text-decoration: underline;
+}
+
+.queue-priorities {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--queue-gap);
+}
+
+.queue-priorities .service-priorities {
+  display: contents;
+}
+.queue-priorities > .service-inbox {
+  margin: 0;
+}
+.queue-priorities .card,
+.print-queue > .service-entry {
+  padding: var(--queue-card-padding);
+}
+.queue-priorities .card {
+  gap: 0.75rem;
+}
+.queue-priority-caption {
+  margin: 0;
+}
+.queue-priority-row {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.queue-priority-row > .text-action {
+  display: block;
+  width: auto;
+  min-height: 0;
+  justify-self: start;
+}
+.queue-priorities h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.125rem;
+  line-height: 1.4;
+}
+
+.queue-priorities .text-action {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.queue-requests {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--queue-gap);
+}
+
+.queue-requests .list-toolbar {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.queue-requests .filters {
+  flex-wrap: wrap;
+}
+.queue-requests .search {
+  flex: 0 1 21rem;
+  min-width: min(100%, 15rem);
+  margin: 0;
+}
+
+.queue-requests :is(.filter, .search input) {
+  min-height: 44px;
+}
+.queue-requests .search .icon {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+@container (min-width: 44rem) {
+  .queue-priorities {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 27rem) {
+  .queue-actions .button {
+    width: 100%;
+  }
+  .queue-requests .search {
+    flex-basis: 100%;
+  }
+  .print-queue > .service-entry > .button {
+    width: 100%;
+  }
+}
+
+.catalog-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 0.75rem;
+}
+.catalog-setting {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+}
+.catalog-setting .catalog-option {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-height: 44px;
+}
+.catalog-option input[type="checkbox"] {
+  flex: none;
+  width: 1.125rem;
+  min-height: 0;
+  margin: 0;
+}
+.shop-details small {
+  display: block;
+}
+
+.order-detail-page {
+  overflow-wrap: anywhere;
+}
+.order-detail-page .page-title > div,
+.order-detail-page .detail-grid > * {
+  min-width: 0;
+}
+
+@media (max-width: 800px) {
+  .order-detail-page .page-title {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .order-detail-page .shop-heading .availability {
+    white-space: normal;
+  }
+  .order-detail-page .shop-heading .availability::before {
+    flex: none;
+  }
+}
+
+.customer-order-lead {
+  border-color: var(--green);
+}
+.customer-order-head,
+.pickup-destination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.customer-order-lead .pickup-detail-card {
+  background: var(--soft);
+  margin: 0;
+  padding: 1rem;
+  box-shadow: none;
+}
+.customer-order-lead > .button {
+  align-self: start;
+}
+
+#request-transfer:not(:empty) {
+  margin-bottom: 1.25rem;
+}
+.request-transfer ul {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.request-transfer li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--line);
+}
+.request-transfer progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  accent-color: var(--green);
+}
+
+.queue-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  align-items: start;
+  gap: var(--queue-gap);
+}
+.queue-workbench .order-card {
+  grid-template-columns: minmax(0, 1fr) auto;
+  text-align: start;
+}
+.queue-workbench .order-card .order-amount,
+.queue-workbench .order-card .chevron {
+  display: none;
+}
+.queue-workbench .order-card[aria-pressed="true"] {
+  border-color: var(--green);
+  background: var(--active-surface);
+}
+.queue-workspace {
+  position: sticky;
+  top: 1rem;
+  min-width: 0;
+}
+.queue-preview {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  text-align: center;
+}
+.queue-preview canvas:not([hidden]) {
+  display: block;
+  max-width: 100%;
+  max-height: 22rem;
+  width: auto;
+  height: auto;
+  margin: 0 auto 0.5rem;
+  background: #fff;
+}
+.queue-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.queue-print-settings {
+  margin: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.queue-print-settings div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.queue-print-settings dt {
+  color: var(--muted);
+}
+.queue-print-settings dd {
+  margin: 0;
+  text-align: end;
+  font-weight: 650;
+}
+
+@media (max-width: 540px) {
+  .customer-order-lead > .button,
+  .pickup-destination > .button {
+    width: 100%;
+  }
+}
+@media (max-width: 1099px) {
+  .queue-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .queue-workspace {
+    position: static;
+  }
+}

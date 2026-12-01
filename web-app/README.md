@@ -51,7 +51,7 @@ npm run build
 node scripts/verify-build.mjs
 ```
 
-The build outputs public assets plus the self-contained Worker at `dist/server/index.js`. `.openai/hosting.json` declares the managed R2 binding named `BUCKET`; the runtime provisions it during Sites deployment. Publish the complete `dist/` and hosting manifest through the existing Sites project. A GitHub push alone does not update the live website.
+The build combines the styles in `src/styles/` and adds asset versions to `src/index.html` for the generated page. The build outputs public assets plus the self-contained Worker at `dist/server/index.js`. `.openai/hosting.json` declares the managed R2 binding named `BUCKET`; the runtime provisions it during Sites deployment. Publish the complete `dist/` and hosting manifest through the existing Sites project. A GitHub push alone does not update the live website.
 
 ### Firebase Hosting
 

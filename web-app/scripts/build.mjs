@@ -10,9 +10,22 @@ await copyFile('node_modules/pdfjs-dist/LICENSE','dist/assets/PDFJS-LICENSE.txt'
 await build({entryPoints:['src/app.mjs'],bundle:true,minify:true,format:'esm',target:['safari16.4','chrome110'],outfile:'dist/assets/app.js',
  plugins:[{name:'pdf-engine-location',setup(builder){builder.onResolve({filter:/^pdfjs-dist\/legacy\/build\/pdf\.mjs$/},()=>({path:'../assets/pdf.mjs',external:true}));}}],
  legalComments:'linked',metafile:true}).then(result=>writeFile('build-meta.json',JSON.stringify(result.metafile,null,2)));
+const styleSections = [
+ 'foundation',
+ 'layout',
+ 'print',
+ 'home',
+ 'services',
+ 'shop-directory',
+ 'customer-orders',
+ 'staff-queue',
+];
+const styles = await Promise.all(styleSections.map(section => readFile(`src/styles/${section}.css`, 'utf8')));
+await writeFile('dist/styles.css', styles.join('\n'));
+
 // A new page must request a matching stylesheet and script, even with an older cached app shell.
 const htmlPath = 'dist/index.html';
-let html = await readFile(htmlPath, 'utf8');
+let html = await readFile('src/index.html', 'utf8');
 for (const asset of ['/styles.css', '/assets/app.js','/assets/theme.js']) {
  const stamp = createHash('sha256').update(await readFile('dist' + asset)).digest('hex').slice(0, 12);
  const escapedPath = asset.replaceAll('.', '\\.');

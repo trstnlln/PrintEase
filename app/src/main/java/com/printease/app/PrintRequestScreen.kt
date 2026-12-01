@@ -255,7 +255,9 @@ fun RequestContent(
                     }
                     if (pdf != null && !quoteOnly)
                         Text(
-                            "${options.printedSides} printed sides × ${options.copies} copies × ${pesos(options.rate(settings.rates))} per printed side\n${options.sheets} sheets · Payment at pickup",
+                            "${options.printedSides} printed sides × ${options.copies} copies × " +
+                                "${pesos(options.rate(settings.rates))} per printed side\n" +
+                                "${options.sheets} sheets · Payment at pickup",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

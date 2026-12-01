@@ -384,7 +384,10 @@ class Documents(private val context: Context) {
     private companion object {
         val photoHeader =
             Regex(
-                """/MediaBox \[0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)\] /Resources << /XObject << /Photo 4 0 R >> >> /Contents 5 0 R >>\nendobj\n4 0 obj\n<< /Type /XObject /Subtype /Image /Width (\d+) /Height (\d+) /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length (\d+) >>\nstream\n"""
+                """/MediaBox \[0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)\]""" +
+                    """ /Resources << /XObject << /Photo 4 0 R >> >> /Contents 5 0 R >>\nendobj""" +
+                    """\n4 0 obj\n<< /Type /XObject /Subtype /Image /Width (\d+) /Height (\d+)""" +
+                    """ /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length (\d+) >>\nstream\n"""
             )
         val imagePercent = Regex("""^%PDF-1.4\n%PrintEaseImage (\d+)\n""")
     }

@@ -1,4 +1,4 @@
-const CACHE='printease-79cb0a945613e346',ASSETS=["/assets/PDFJS-LICENSE.txt","/assets/app.js","/assets/app.js.LEGAL.txt","/assets/icon-192.png","/assets/icon-512.png","/assets/logo.png","/assets/nano-print-alangilan.jpg","/assets/pdf.mjs","/assets/pdf.worker.mjs","/assets/theme.js","/assets/touch-icon.png","/index.html","/manifest.webmanifest","/styles.css"];
+const CACHE='printease-3c4cebbac51032d8',ASSETS=["/assets/PDFJS-LICENSE.txt","/assets/app.js","/assets/app.js.LEGAL.txt","/assets/icon-192.png","/assets/icon-512.png","/assets/logo.png","/assets/nano-print-alangilan.jpg","/assets/pdf.mjs","/assets/pdf.worker.mjs","/assets/theme.js","/assets/touch-icon.png","/index.html","/manifest.webmanifest","/styles.css"];
 const FILE_SERVICE_ORIGIN="https://printease-campus.consideratefennel8.chatgpt.site",FIREBASE_HOSTING_ORIGINS=["https://printease-ce44e.web.app","https://printease-ce44e.firebaseapp.com"];
 // Cache the application shell and versioned public shop photos.
 const PHOTO_CACHE = 'printease-shop-photos-v1';
