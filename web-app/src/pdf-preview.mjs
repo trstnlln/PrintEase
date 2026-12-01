@@ -30,8 +30,9 @@ export function mountPreviewPages(area, { pages, initialPage, renderPage, onPage
   async function paint() {
     if (stopped || rendering) return;
     // At most one canvas is rendered at a time, even when the user scrolls quickly.
-    const first = pageAt(area.scrollTop);
-    const last = pageAt(area.scrollTop + area.clientHeight);
+    const top = sheets[0].offsetTop + area.scrollTop;
+    const first = pageAt(top);
+    const last = pageAt(top + area.clientHeight);
     const wanted = new Set([current]);
     for (let index = Math.max(0, first - 1); index <= Math.min(pages - 1, last + 1); index++) {
       wanted.add(index);
@@ -52,8 +53,12 @@ export function mountPreviewPages(area, { pages, initialPage, renderPage, onPage
       const clipped = await renderPage(index + 1, canvas);
       if (stopped) return;
       const sheet = sheets[index];
-      sheet.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
+      const anchor = sheets[pageAt(area.scrollTop + sheets[0].offsetTop)];
+      const anchorTop = anchor.offsetTop;
+      sheet.style.setProperty("--preview-page-ratio", canvas.width / canvas.height);
       sheet.replaceChildren(canvas);
+      const shift = anchor.offsetTop - anchorTop;
+      if (shift) area.scrollTop += shift;
       loaded.set(index, { canvas, clipped });
     } catch {
       if (stopped) return;
@@ -78,9 +83,7 @@ export function mountPreviewPages(area, { pages, initialPage, renderPage, onPage
   }
 
   function trackScroll() {
-    const bottom = area.scrollHeight - area.clientHeight;
-    const atEnd = bottom > 0 && area.scrollTop >= bottom - 1;
-    const index = atEnd ? pages - 1 : pageAt(area.scrollTop + Math.min(area.clientHeight / 3, 120));
+    const index = pageAt(area.scrollTop + sheets[0].offsetTop + 1);
     if (index !== current) update(index);
     else void paint();
   }

@@ -41,7 +41,7 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  }
  await sendMessage('Can I collect this after class?');
  const beforeRefresh=snapshots.length;await backend.refresh();await until(()=>state.orders.length===1);assert.ok(snapshots.slice(beforeRefresh).every(s=>s.session?.uid===student),'Refreshing the same account must not emit a sign-out');
- assert.equal(state.orders[0].estimatedCost,4);assert.equal(state.orders[0].ownerId,student);assert.deepEqual(await backend.bytes(state.orders[0]),bytes);await assert.rejects(backend.transition(draft.id,'Accepted'));
+ assert.equal(state.orders[0].estimatedCost,20);assert.equal(state.orders[0].ownerId,student);assert.deepEqual(await backend.bytes(state.orders[0]),bytes);await assert.rejects(backend.transition(draft.id,'Accepted'));
  await backend.signOut();await backend.email('web-admin@example.com','test-password-123','Web Admin');const adminId=backend.auth.currentUser.uid;
  const response=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:update?key=demo-fake-key',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer owner'},body:JSON.stringify({localId:adminId,customAttributes:JSON.stringify({admin:true})})});assert.equal(response.status,200);
  await backend.refresh();await until(()=>state.session?.admin&&state.orders.length===1);
@@ -57,10 +57,10 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await backend.signOut();await backend.email('web-admin@example.com','test-password-123');await until(()=>state.session?.admin&&state.orders.length===1);
  const pickupSchedule={days:[1,2,3,4,5],open:360,close:1320,cutoff:1200,closed:''};
  await backend.saveSettings({...defaultShop(),rates:{bw:4,color:12,legalExtra:2},pickupSchedule});
- await until(()=>state.settings.version===1);assert.deepEqual(state.settings.pickupSchedule,pickupSchedule);assert.equal(state.orders[0].estimatedCost,4);
+ await until(()=>state.settings.version===1);assert.deepEqual(state.settings.pickupSchedule,pickupSchedule);assert.equal(state.orders[0].estimatedCost,20);
  await backend.signOut();await backend.email('web-student@example.com','test-password-123');await until(()=>state.session?.uid===student&&state.settings.version===1);
  const selected={...draft,id:'web-selected',pdf:{...draft.pdf,name:'Selected.pdf'},options:{...defaults(),pages:2,pageRanges:[{start:2,end:2}]}};
- await backend.submit(selected,()=>{});await until(()=>state.orders.length===2);assert.equal(state.orders.find(o=>o.id==='web-selected').estimatedCost,4);assert.equal(state.orders.find(o=>o.id==='web-selected').options.selectedPages,1);
+ await backend.submit(selected,()=>{});await until(()=>state.orders.length===2);assert.equal(state.orders.find(o=>o.id==='web-selected').estimatedCost,12);assert.equal(state.orders.find(o=>o.id==='web-selected').options.selectedPages,1);
  await backend.signOut();await backend.email('web-other@example.com','test-password-123','Other Student');await until(()=>state.session?.uid!==student);await until(()=>state.orders.length===0);
  await assert.rejects(getDocsFromServer(thread),{code:'permission-denied'});
 // A console-created administrator document works without a service-account file or custom token minting.
@@ -183,7 +183,7 @@ let state;const snapshots=[],bucket=new MemoryBucket(),host='https://test.printe
  await assert.rejects(backend.createShop(crypto.randomUUID(),profile,uidA),/Only the PrintEase admin/);
  const sharedId='same-id-in-two-shops';
  const scopedDraft={...draft,id:sharedId,pdf:{...draft.pdf,name:'Two shop report.pdf'}};
- for(const [shopId,name,total] of [[shopA,'Rehearsal Shop A',6],[shopB,'Rehearsal Shop B',10]]){
+ for(const [shopId,name,total] of [[shopA,'Rehearsal Shop A',24],[shopB,'Rehearsal Shop B',28]]){
    await backend.selectShop(shopId);
    await until(()=>state.shopId===shopId&&state.settings.name===name&&!state.settingsError);
    await backend.submit(scopedDraft,()=>{});

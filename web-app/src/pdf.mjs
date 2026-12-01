@@ -64,6 +64,8 @@ export async function renderPrintPage(doc, number, canvas, options, {
   ctx.beginPath();
   ctx.rect(margin * dpi, margin * dpi, (sheetW - 2 * margin) * dpi, (sheetH - 2 * margin) * dpi);
   ctx.clip();
+  // Keep the paper clip active, but don't include its path in the PDF's first clip.
+  ctx.beginPath();
   const task = page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: scale * dpi }),
     transform: [1, 0, 0, 1, x * dpi, y * dpi] });
   const cancel = () => task.cancel();

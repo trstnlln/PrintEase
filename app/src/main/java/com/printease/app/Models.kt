@@ -233,7 +233,7 @@ data class PrintOptions(
     val paper: String = "A4",
     val pages: Int = 1,
     val copies: Int = 1,
-    val color: Boolean = false,
+    val color: Boolean = true,
     val duplex: Boolean = false,
     val pageRanges: List<PageRange> = emptyList(),
     val actualSize: Boolean = false,

@@ -7,19 +7,19 @@ import { customPaper, requiresPaperQuote, paperLabel, printScaleLabel } from "./
 import { addons, MAX_QUOTE } from "./review.mjs";
 import { firebaseConfig } from "./config.mjs";
 import { defaults, estimate, pesos, escapeHtml as e, errorMessage, validateOptions, MAX_BYTES, MAX_FILE_MB, defaultShop, validateShop, parsePageRanges, rangeText, pageLabel, collectionCode, terminal } from "./model.mjs";
-import { authView, dashboard, requestView, detailView, settingsView, icon, installSteps, ordersList } from "./view.mjs";
+import { authView, dashboard, requestView, detailView, settingsView, icon, installSteps, ordersList, startupView } from "./view.mjs";
 import { accountView, shell } from "./workspace-view.mjs";
 import { PickupDesk, pickupCard, validPickupCode } from "./pickup.mjs";
 import { OrderHistory, historyView } from "./history.mjs";
 import { ServiceDesk, serviceView, inboxView, adminPriorities, servicesAvailable } from "./service-desk.mjs";
 import * as db from "./db.mjs";
 import { PreviewDialog } from "./preview-dialog.mjs";
-import { ShopDirectory, directoryView, homeShopList, listedShops, queueShopPicker } from "./shop-directory.mjs";
+import { ShopDirectory, directoryView, homeShopList, listedShops, printRequestShops, printShopPicker, queueShopPicker } from "./shop-directory.mjs";
 import { OrdersInbox } from "./orders-inbox.mjs";
 import { ordersPage, inboxOrdersList } from "./orders-page.mjs";
 import { canManageStaff, StaffManagement } from "./staff-management.mjs";
 import { handoutName, handoutOptions, printedSides, slideLayouts, slidesPerSide } from "./handout.mjs";
-import {pushState,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
+import {pushState,pushSupported,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
 const FILE_PREPARATION_MS = 20_000;
 const DRAFT_SAVE_MS = 5_000;
 const freshDraft = () => ({ id: crypto.randomUUID(), pdf: null, file: null, options: defaults(), rawCopies: "1", rawRanges: "", rangeError: null });
@@ -128,8 +128,15 @@ class PrintEase {
       this.baseOrders = snapshot.orders ?? [];
       this.s = { ...this.s, ...snapshot, orders: this.history.combined(this.baseOrders) };
       if (newAccount) {
-        this.s.push={...this.s.push,syncing:true};
-        reconcilePushUser(snapshot.session?.uid).then(value=>{if(generation===this.generation){this.s.push={...value,message:null};this.render();}}).catch(()=>{});
+        const uid = snapshot.session?.uid;
+        this.s.push = { supported: pushSupported(), enabled: false, syncing: true, message: null };
+        reconcilePushUser(uid)
+          .catch(() => ({ supported: pushSupported(), enabled: false }))
+          .then(value => {
+            if (generation !== this.generation || this.s.session?.uid !== uid) return;
+            this.s.push = { ...value, message: null };
+            this.render();
+          });
       }
       if (newAccount || newShop || newRole || newQueueAccess) {
         this.preparation?.abort();
@@ -170,7 +177,7 @@ class PrintEase {
   routeFromHash() {
     const hash = location.hash.slice(1);
     const [route, id] = hash.split("/");
-    this.s.route = ["home", "orders", "account", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "history", "shops"].includes(route) ? route : "home";
+    this.s.route = ["home", "orders", "account", "print-shop", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "history", "shops"].includes(route) ? route : "home";
     if (["detail", "service-detail", "order-messages"].includes(route)) {
       try {
         this.s.selected = decodeURIComponent(id || "");
@@ -181,7 +188,7 @@ class PrintEase {
     if (route === "settings" && !this.s.session?.admin) this.s.route = "account";
     if (route === "shops" && !this.canOpenShops()) this.s.route = "home";
     if (!servicesAvailable(this.s) && ["services", "service-new", "service-detail"].includes(route)) this.s.route = "orders";
-    if (this.s.session?.admin && this.s.route === "request") this.s.route = "orders";
+    if (this.s.session?.admin && ["request", "print-shop"].includes(this.s.route)) this.s.route = "orders";
     if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(this.s.route)) this.s.route = "orders";
     this.restoreQueueView();
   }
@@ -200,6 +207,7 @@ class PrintEase {
       return serviceView(s, this.services, collectionCard);
     }
     if (s.route === "history") return historyView(s, this.history);
+    if (s.route === "print-shop") return printShopPicker(s, this.directory);
     if (s.route === "request") return requestView(s);
     if (s.route === "detail") return detailView(s, collectionCard);
     if (s.route === "account") return accountView(s);
@@ -222,6 +230,8 @@ class PrintEase {
     this.restoreQueueView();
     history.replaceState(null, "", `#${route}${id ? "/" + encodeURIComponent(id) : ""}`);
     this.render();
+    const workspace = this.root.querySelector(".workspace");
+    if (workspace) workspace.scrollTop = 0;
     window.scrollTo?.({ top: 0, behavior: "instant" });
     document.querySelector("#main")?.focus({ preventScroll: true });
   }
@@ -260,7 +270,14 @@ class PrintEase {
     const threadScroll = oldThread && oldThread.scrollHeight - oldThread.clientHeight - oldThread.scrollTop > 24 ? oldThread.scrollTop : null;
     const openCatalogs = new Set([...this.root.querySelectorAll(".shop-services[open]")]
       .map(group => group.querySelector("summary")?.id));
-    this.root.innerHTML = s.session ? shell(s, this.page(collectionCard, shopList)) : authView(s);
+    const pageKey = s.session ? JSON.stringify([s.session.uid, s.shopId, s.route, s.selected]) : null;
+    const workspaceScroll = this.renderedPageKey === pageKey ? this.root.querySelector(".workspace")?.scrollTop : 0;
+    if (s.session) this.root.innerHTML = shell(s, this.page(collectionCard, shopList));
+    else if (s.ready) this.root.innerHTML = authView(s);
+    else if (!this.root.querySelector(".startup")) this.root.innerHTML = startupView();
+    this.renderedPageKey = pageKey;
+    const workspace = this.root.querySelector(".workspace");
+    if (workspaceScroll && workspace) workspace.scrollTop = workspaceScroll;
     const queue = queueDocument(s);
     const preview = this.root.querySelector("#queue-preview");
     if (queue && preview) {
@@ -453,15 +470,18 @@ class PrintEase {
         return;
       }
       case "select-shop":
+      case "request-at-shop":
       case "request-shop-service": {
-        if (!this.canOpenShops() || this.s.session.admin) return;
+        const printing = action === "request-at-shop";
+        if (!this.s.session || this.s.session.admin || (printing ? this.s.route !== "print-shop" : !this.canOpenShops())) return;
         const shopId = node.dataset.id || "";
         const uid = this.s.session.uid;
         const service = action === "request-shop-service";
-        const route = service ? "service-new" : "home";
-        if (service) {
-          const shop = listedShops(this.s, this.directory).find(row => row.id === shopId);
-          if (!shop?.acceptingOrders || shop.archived || !servicesAvailable({ ...this.s, shopId })) return;
+        const route = printing ? "request" : service ? "service-new" : "home";
+        if (service || printing) {
+          const shops = printing ? printRequestShops(this.s, this.directory) : listedShops(this.s, this.directory);
+          const shop = shops.find(row => row.id === shopId);
+          if (!shop?.acceptingOrders || shop.archived || (service && !servicesAvailable({ ...this.s, shopId }))) return;
           if (shopId === (this.s.shopId || "")) return this.go(route);
         }
         const selected = await this.action(async () => {
@@ -469,7 +489,10 @@ class PrintEase {
           await this.backend.selectShop(shopId);
           return this.s.session?.uid === uid && (this.s.shopId || "") === shopId;
         });
-        if (selected) this.go(route);
+        if (selected) {
+          if (printing && !this.s.settings.acceptingOrders) return this.toast("This shop has paused requests. Choose another shop.");
+          this.go(route);
+        }
         return;
       }
       case "service-pick-file":
@@ -514,8 +537,19 @@ class PrintEase {
         this.preparation?.abort();
         return;
       case "push-enable": {
-        const pending=enablePush(this.backend.auth?.currentUser);
-        return this.action(async()=>{try{this.s.push={...await pending,message:"Alerts enabled on this device. Delivery depends on your connection and device settings."};}catch(error){this.s.push.message=error.message;}},"push");
+        const pending = enablePush(this.backend.auth?.currentUser);
+        const uid = this.s.session?.uid;
+        this.s.push = { ...this.s.push, enabling: true, message: null };
+        return this.action(async () => {
+          try {
+            const state = await pending;
+            if (this.s.session?.uid === uid) this.s.push = { ...state, message: "Alerts enabled on this device." };
+          } catch (error) {
+            if (this.s.session?.uid === uid) {
+              this.s.push = { ...this.s.push, enabling: false, error: true, message: errorMessage(error) };
+            }
+          }
+        }, "push");
       }
       case "push-disable": return this.action(async()=>{await disablePush(this.backend.auth?.currentUser);this.s.push={...await pushState(this.s.session.uid),message:"Alerts are off on this device."};});
       case "push-notify": if (this.s.shopId) return; return this.action(async()=>{const result=await pushRequest(this.backend.auth?.currentUser,"notify/"+encodeURIComponent(node.dataset.id));this.toast(pickupAlertMessage(result));});
@@ -557,7 +591,11 @@ class PrintEase {
       case "account-back":
         return this.go("account");
       case "new-request":
-        return this.go("request");
+        if (this.s.session && !this.s.session.admin) return this.go("print-shop");
+        return;
+      case "continue-request":
+        if (this.s.session && !this.s.session.admin && this.s.draft.pdf) return this.go("request");
+        return;
       case "back":
         return this.go("orders");
       case "order":
@@ -761,6 +799,8 @@ class PrintEase {
         return this.pdfPreview.print(node);
       case "preview-layout":
         return this.pdfPreview.toggleLayout();
+      case "preview-fit":
+        return this.pdfPreview.toggleFit(node);
       case "preview-prev":
         return this.pdfPreview.changePage(-1);
       case "preview-next":
@@ -965,7 +1005,7 @@ class PrintEase {
         item.options.slidesPerSide = value;
         this.render();
       } else if (field === "actualSize") item.options.actualSize = target.value === "actual";
-      else if (field === "color" || field === "duplex") item.options[field] = target.checked;
+      else if (field === "duplex") item.options.duplex = target.checked;
     } else if (target.dataset.addon && !d.revision) {
       const chosen = new Set(d.addons || []);
       if (target.checked) chosen.add(target.dataset.addon);
@@ -1497,6 +1537,11 @@ class PrintEase {
       return { pdf, file, options, rawCopies: String(options.copies) };
     }));
     if(uid!==this.s.session?.uid||generation!==this.generation)return;
+    if (!correcting) {
+      const color = defaults().color;
+      options.color = color;
+      for (const attachment of attachments) attachment.options.color = color;
+    }
     const draft={id:correcting ? order.id : crypto.randomUUID(),revision,addons:order.review?.addons,attachments,pdf,file,options,rawCopies:String(options.copies),rawRanges:rangeText(options.pageRanges),rangeError:null};
     this.s.draft=draft;this.s.draftWarning=null;this.s.requestError=null;
     const {file:blob,...value}=draft;

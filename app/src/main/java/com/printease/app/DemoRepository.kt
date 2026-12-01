@@ -41,7 +41,7 @@ class DemoRepository(context: Context, private val documents: Documents) : ShopR
                     "Alex Reyes",
                     "Research proposal.pdf",
                     "",
-                    PrintOptions(pages = 12, copies = 2, duplex = true),
+                    PrintOptions(pages = 12, copies = 2, color = false, duplex = true),
                     now - 1500000,
                     OrderStatus.Printing,
                     1,

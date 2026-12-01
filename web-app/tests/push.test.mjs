@@ -152,15 +152,35 @@ test('service worker displays generic alerts only for the current opted-in accou
  await db.remove('settings','push-owner');await push({type:'ready',ownerId:'student',orderId:'job'});assert.equal(shown.length,3);
 });
 
-test('browser permission starts from the user gesture and account switching removes local alerts',async t=>{
+test('browser permission starts from the user gesture, push registration retries once, and account switching clears alerts',async t=>{
  const {enablePush,pushState,reconcilePushUser}=await import('../src/push.mjs'),f=await fixture();let requested=false,active=null,unsubscribed=false,closed=0;
+ let failures=2,attempts=0,subscriptionWrites=0;
  const saved=new Map();for(const name of ['navigator','Notification','PushManager','isSecureContext','fetch'])saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));
  t.after(()=>{for(const [name,descriptor] of saved)if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];});
- const registration={getNotifications:async()=>[{close:()=>closed++}],pushManager:{getSubscription:async()=>active,subscribe:async()=>active={endpoint:f.subscription.endpoint,options:{},toJSON:()=>f.subscription,unsubscribe:async()=>{unsubscribed=true;active=null;return true;}}}};
+ const registration={getNotifications:async()=>[{close:()=>closed++}],pushManager:{getSubscription:async()=>active,subscribe:async()=>{
+  attempts++;
+  if(failures>0){failures--;throw new DOMException('Registration failed - push service error','AbortError');}
+  return active={endpoint:f.subscription.endpoint,options:{},toJSON:()=>f.subscription,unsubscribe:async()=>{unsubscribed=true;active=null;return true;}};
+ }}};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{serviceWorker:{ready:Promise.resolve(registration),getRegistration:async()=>registration}}});
  Object.defineProperty(globalThis,'isSecureContext',{configurable:true,value:true});Object.defineProperty(globalThis,'PushManager',{configurable:true,value:class {}});
  Object.defineProperty(globalThis,'Notification',{configurable:true,value:{permission:'granted',requestPermission:()=>{requested=true;return Promise.resolve('granted');}}});
- Object.defineProperty(globalThis,'fetch',{configurable:true,value:async(url)=>{assert.equal(requested,true);return Response.json(url.endsWith('/config')?{enabled:true,publicKey:f.env.PUSH_VAPID_PUBLIC_KEY}:{enabled:true});}});
- const pending=enablePush({uid:'student',getIdToken:async()=>token('student')});assert.equal(requested,true);await pending;
+ Object.defineProperty(globalThis,'fetch',{configurable:true,value:async(url)=>{
+  assert.equal(requested,true);
+  if(url.endsWith('/config'))return Response.json({enabled:true,publicKey:f.env.PUSH_VAPID_PUBLIC_KEY});
+  subscriptionWrites++;
+  return Response.json({enabled:true});
+ }});
+ const user={uid:'student',getIdToken:async()=>token('student')};
+ const pending=enablePush(user);
+ assert.equal(requested,true);
+ await assert.rejects(pending,/browser could not register this device/i);
+ assert.equal(attempts,2);
+ assert.equal(subscriptionWrites,0);
+ assert.equal((await pushState('student')).enabled,false);
+ failures=1;
+ await enablePush(user);
+ assert.equal(attempts,4);
+ assert.equal(subscriptionWrites,1);
  assert.equal((await pushState('student')).enabled,true);await reconcilePushUser('different-user');assert.equal(unsubscribed,true);assert.equal(closed,1);assert.equal(await db.get('settings','push-owner'),undefined);
 });

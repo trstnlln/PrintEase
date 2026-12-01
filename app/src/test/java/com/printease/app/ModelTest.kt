@@ -15,10 +15,10 @@ class ModelTest {
 
     @Test
     fun sampleRatesAndDuplexRounding() {
-        assertEquals(48L, PrintOptions(pages = 12, copies = 2).total)
+        assertEquals(48L, PrintOptions(pages = 12, copies = 2, color = false).total)
         assertEquals(66L, PrintOptions("Legal", 3, 2, true).total)
         assertEquals(6, PrintOptions(pages = 5, copies = 2, duplex = true).sheets)
-        assertEquals(20L, PrintOptions(pages = 5, copies = 2, duplex = true).total)
+        assertEquals(100L, PrintOptions(pages = 5, copies = 2, duplex = true).total)
         assertEquals(1_100_000L, PrintOptions("Legal", 1000, 100, true).total)
     }
 
@@ -103,7 +103,7 @@ class ModelTest {
         val options = PrintOptions(pages = 10, copies = 3, duplex = true, pageRanges = ranges)
         assertEquals(7, options.selectedPages)
         assertEquals(12, options.sheets)
-        assertEquals(84L, options.total(PrintRates(4, 12, 2)))
+        assertEquals(252L, options.total(PrintRates(4, 12, 2)))
         assertTrue(parsePageRanges("1-10", 10).isEmpty())
         listOf("0", "11", "3-1", "1,,2", "1.5", "1-9999999999999999999999").forEach {
             assertTrue(it, runCatching { parsePageRanges(it, 10) }.isFailure)
@@ -128,7 +128,7 @@ class ModelTest {
                 PrintOptions(pages = 10, pageRanges = listOf(PageRange(1, 3), PageRange(5, 5))),
                 pricing = PrintRates(4, 12, 2),
             )
-        assertEquals(16L, order.total)
+        assertEquals(48L, order.total)
         assertEquals(order, PrintOrder.fromMap(order.id, order.toMap()))
         assertEquals(0, ShopSettings().retentionDays)
         assertTrue(runCatching { ShopSettings(retentionDays = 1) }.isFailure)

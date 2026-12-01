@@ -11,7 +11,58 @@ import {defaults} from '../src/model.mjs';
 globalThis.__PE_TEST__=true;
 const {PrintEase}=await import('../src/app.mjs');
 async function setup(t){const window=new Window({url:'https://test.printease.example/'});for(const name of ['window','document','location','history','localStorage','navigator'])Object.defineProperty(globalThis,name,{configurable:true,value:window[name]});Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};window.HTMLDialogElement.prototype.close=function(){this.open=false;};document.body.innerHTML='<div id="app"></div><div id="toast"></div><div id="modal-root"></div>';await db.transact(['orders','files','settings'],tx=>{for(const name of ['orders','files','settings'])tx.objectStore(name).clear();});const app=new PrintEase({demo:true});t.after(async()=>{app.close();await window.happyDOM.abort();});await app.start();return app;}
-test('student can navigate from home to a guarded draft',async t=>{const app=await setup(t);await app.backend.login(false);assert.match(document.body.textContent,/Hello, Alex/);await app.onClick({target:document.querySelector('[data-action="new-request"]'),preventDefault(){}});assert.equal(app.s.route,'request');assert.equal(document.querySelector('[data-action="review"]').disabled,true);});
+test('a new print request asks for a shop before opening the guarded draft', async t => {
+ const app = await setup(t);
+ await app.backend.login(false);
+ const click = action => app.onClick({target:document.querySelector(`[data-action="${action}"]`),preventDefault(){}});
+ await click('new-request');
+ assert.equal(app.s.route,'print-shop');
+ assert.match(document.querySelector('h1').textContent,/Choose a print shop/);
+ assert.equal(document.getElementById('pdf-input'),null);
+ await click('request-at-shop');
+ assert.equal(app.s.route,'request');
+ assert.equal(document.querySelector('[data-action="review"]').disabled,true);
+});
+test('customers can choose another accepting shop when starting a request from a paused shop',async t=>{
+ const app = await setup(t);
+ await app.backend.login(false);
+ const id = 'bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ const shop = {...app.s.settings,id,name:'Gigaprint Alangilan Batangas',acceptingOrders:true};
+ app.s.shopsAvailable = true;
+ app.s.settings = {...app.s.settings,acceptingOrders:false};
+ app.backend.shops = async()=>[shop,{...shop,id:'archived',name:'Archived shop',archived:true}];
+ app.backend.selectShop = async selected=>{
+  assert.equal(selected,id);
+  Object.assign(app.s,{shopId:id,settings:shop});
+ };
+ const click = selector=>app.onClick({target:document.querySelector(selector),preventDefault(){}});
+ await click('[data-action="new-request"]');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(document.querySelector('[data-action="request-at-shop"][data-id=""]').disabled,true);
+ assert.equal(document.querySelector('[data-action="request-at-shop"][data-id="archived"]'),null);
+ await click(`[data-action="request-at-shop"][data-id="${id}"]`);
+ assert.equal(app.s.route,'request');
+ assert.equal(app.s.shopId,id);
+ assert.match(document.querySelector('.page-title').textContent,/Send to Gigaprint Alangilan Batangas/);
+});
+test('mobile navigation stays on request pages and refreshes preserve the workspace scroll', async t => {
+ const app = await setup(t);
+ await app.backend.login(false);
+ window.happyDOM.setViewport({width:360,height:800});
+ const workspace = () => document.querySelector('.workspace');
+ const active = () => document.querySelector('.bottom-nav [aria-current="page"]')?.getAttribute('href');
+ app.go('request');
+ assert.equal(active(),'#orders');
+ assert.equal(document.querySelectorAll('.bottom-nav a').length,3);
+ workspace().scrollTop = 240;
+ app.render();
+ assert.equal(workspace().scrollTop,240);
+ await app.openOrder(app.s.orders[0].id);
+ assert.equal(active(),'#orders');
+ assert.equal(workspace().scrollTop,0);
+ app.go('account');
+ assert.equal(active(),'#account');
+});
 test('the customer Home puts the print action first and keeps existing drafts reachable',async t=>{
  const app=await setup(t);await app.backend.login(false);
  const firstAction=()=>document.querySelector('.customer-home .hero button');
@@ -26,6 +77,7 @@ test('the customer Home puts the print action first and keeps existing drafts re
  app.s.settingsError='Shop details could not sync.';
  app.render();
  assert.equal(firstAction().textContent,'Continue your draft');
+ assert.equal(firstAction().dataset.action,'continue-request');
  assert.equal(firstAction().disabled,false);
  assert.equal(document.querySelector('.customer-home .pickup-card [data-action="order"]').textContent,'View request');
 });
@@ -72,8 +124,8 @@ test('the student greeting reads a surname-first profile without its separating 
  app.s.session.name='Ana Villena, Jr.';app.render();
  assert.equal(document.querySelector('h1').textContent,'Hello, Ana.');
 });
-test('invalid copies disable submission and updates do not replace the focused field',async t=>{const app=await setup(t);await app.backend.login(false);app.s.draft.pdf={name:'Two.pdf',pages:2,bytes:100};app.s.draft.options={...defaults(),pages:2};app.go('request');const input=document.getElementById('copies');input.focus();input.value='0';app.onInput({target:input});assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.equal(document.getElementById('copies'),input);input.value='2';app.onInput({target:input});assert.equal(document.getElementById('summary-total').textContent,'₱8.00');assert.equal(document.querySelector('[data-action="review"]').disabled,false);});
-test('confirmation submits one request and updates the student list',async t=>{const app=await setup(t);await app.backend.login(false);app.s.draft={id:'ui-order',pdf:{name:'Report.pdf',pages:2,bytes:100},file:new Blob(['%PDF-example']),options:{...defaults(),pages:2},rawCopies:'1'};app.go('request');app.review();assert.match(document.getElementById('modal-root').textContent,/₱4.00/);await app.onClick({target:document.querySelector('[data-action="confirm"]'),preventDefault(){}});assert.equal(app.s.route,'orders');assert.equal(app.s.orders.filter(o=>o.id==='ui-order').length,1);assert.match(document.body.textContent,/Report.pdf/);assert.match(document.body.textContent,/Request ID ui-order/);});
+test('invalid copies disable submission and updates do not replace the focused field',async t=>{const app=await setup(t);await app.backend.login(false);app.s.draft.pdf={name:'Two.pdf',pages:2,bytes:100};app.s.draft.options={...defaults(),pages:2};app.go('request');const input=document.getElementById('copies');input.focus();input.value='0';app.onInput({target:input});assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.equal(document.getElementById('copies'),input);input.value='2';app.onInput({target:input});assert.equal(document.getElementById('summary-total').textContent,'₱40.00');assert.equal(document.querySelector('[data-action="review"]').disabled,false);});
+test('confirmation submits one request and updates the student list',async t=>{const app=await setup(t);await app.backend.login(false);app.s.draft={id:'ui-order',pdf:{name:'Report.pdf',pages:2,bytes:100},file:new Blob(['%PDF-example']),options:{...defaults(),pages:2},rawCopies:'1'};app.go('request');app.review();assert.match(document.getElementById('modal-root').textContent,/₱20\.00/);await app.onClick({target:document.querySelector('[data-action="confirm"]'),preventDefault(){}});assert.equal(app.s.route,'orders');assert.equal(app.s.orders.filter(o=>o.id==='ui-order').length,1);assert.match(document.body.textContent,/Report.pdf/);assert.match(document.body.textContent,/Request ID ui-order/);});
 test('admin can reject with a reason and the student sees it',async t=>{const app=await setup(t);await app.backend.login(true);app.go('detail','sample-1043');app.status('Rejected');const reason=document.getElementById('reject-reason');assert.equal(document.querySelector('[data-action="reject-confirm"]').disabled,true);reason.value='Please upload the final PDF.';app.onInput({target:reason});await app.onClick({target:document.querySelector('[data-action="reject-confirm"]'),preventDefault(){}});await app.backend.login(false);app.go('detail','sample-1043');assert.match(document.body.textContent,/Please upload the final PDF/);assert.match(document.body.textContent,/Rejected/);});
 test('file and account names cannot inject HTML',async t=>{const app=await setup(t);await app.backend.login(false);app.s.orders[0].fileName='<img id="injected" src=x onerror=bad()>';app.render();assert.equal(document.querySelector('#injected'),null);assert.match(document.body.textContent,/<img id="injected"/);});
 test('installation guide provides Android Chrome and iPhone Safari steps',async t=>{
@@ -145,6 +197,10 @@ test('only the platform administrator can add shops and customers can choose a s
 
 test('customer Home lists shops with photos and Maps links and can switch shops directly', async t => {
  const app=await setup(t);
+ window.happyDOM.setViewport({width:360,height:800});
+ const stylesheet=document.createElement('style');
+ stylesheet.textContent=await readFile(new URL('../dist/styles.css',import.meta.url),'utf8');
+ document.head.append(stylesheet);
  await app.backend.login(false);
  const id='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
  const mapUrl='https://maps.app.goo.gl/ShopExample';
@@ -165,6 +221,17 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
  assert.equal(section().querySelector('.shop-photo').getAttribute('src'),`/api/shop-media/${id}?v=test-photo`);
  assert.equal(section().querySelector(`a[href="${mapUrl}"]`).textContent,'View location');
  assert.equal(section().querySelectorAll('.shop-details').length,2);
+ for (const card of section().querySelectorAll('.shop-card')) {
+  assert.ok(card.classList.contains('shop-card--home'));
+  const [header, info, actions]=card.children;
+  assert.ok(header.matches('.shop-card-header'));
+  assert.ok(header.firstElementChild.matches('.shop-symbol'));
+  assert.ok(header.lastElementChild.matches('.shop-heading'));
+  assert.ok(info.matches('.shop-info') && info.querySelector('.shop-details'));
+  assert.ok(actions.matches('.shop-actions') && actions.querySelector('a.button.outline'));
+  assert.equal(window.getComputedStyle(card).gridTemplateColumns,'minmax(0, 1fr)');
+  assert.match(window.getComputedStyle(header).gridTemplateColumns,/minmax\(0, 1fr\)$/);
+ }
  await app.onClick({target:section().querySelector(`[data-id="${id}"]`),preventDefault(){}});
  assert.equal(app.s.shopId,id);
  assert.equal(app.s.route,'home');
@@ -185,6 +252,9 @@ test('a customer can start a service request from the card of a different shop',
  await new Promise(resolve=>setTimeout(resolve,0));
  const button=document.querySelector(`[data-action="request-shop-service"][data-id="${shopId}"]`);
  assert.equal(button.getAttribute('aria-label'),'Request a service at Gigaprint');
+ assert.equal(document.querySelectorAll('.home-shops [data-action="request-shop-service"]').length,2);
+ assert.equal(document.querySelector('.service-entry'),null);
+ assert.equal(document.querySelector('a[href="#service-new"]'),null);
  await app.onClick({target:button,preventDefault(){}});
  assert.equal(app.s.route,'service-new');
  assert.equal(app.services.shopId,shopId);
@@ -264,11 +334,11 @@ test('shop staff can edit their own profile and the platform admin can delete af
 });
 
 test('page selection updates the quote without replacing the focused field and rejects invalid ranges',async t=>{
- const app=await setup(t);await app.backend.login(false);app.s.draft.pdf={name:'Ten.pdf',pages:10,bytes:100};app.s.draft.options={...defaults(),pages:10};app.go('request');const input=document.getElementById('page-ranges');input.focus();input.value='1-3, 5';app.onInput({target:input});assert.equal(document.getElementById('summary-total').textContent,'₱8.00');assert.equal(document.getElementById('page-ranges'),input);input.value='11';app.onInput({target:input});assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.match(document.getElementById('range-help').textContent,/between 1 and 10/);
+ const app=await setup(t);await app.backend.login(false);app.s.draft.pdf={name:'Ten.pdf',pages:10,bytes:100};app.s.draft.options={...defaults(),pages:10};app.go('request');const input=document.getElementById('page-ranges');input.focus();input.value='1-3, 5';app.onInput({target:input});assert.equal(document.getElementById('summary-total').textContent,'₱40.00');assert.equal(document.getElementById('page-ranges'),input);input.value='11';app.onInput({target:input});assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.match(document.getElementById('range-help').textContent,/between 1 and 10/);
 });
 test('admin settings persist, price quotes remain stable, and paused requests cannot submit',async t=>{
  const app=await setup(t);await app.backend.login(true);app.go('settings');for(const [id,value] of [['shop-name','Nearby print shop'],['rate-bw','4']]){const input=document.getElementById(id);input.value=value;app.onInput({target:input});}await app.onSubmit({target:document.getElementById('shop-form'),preventDefault(){}});assert.equal(app.s.settings.rates.bw,4);assert.equal(app.s.route,'account');assert.match(document.body.textContent,/₱4.00/);
- await app.backend.login(false);assert.equal(app.s.orders.find(o=>o.id==='sample-1042').estimatedCost,48);app.s.draft.pdf={name:'Two.pdf',pages:2,bytes:100};app.s.draft.options={...defaults(),pages:2};app.go('request');assert.equal(document.getElementById('summary-total').textContent,'₱8.00');
+ await app.backend.login(false);assert.equal(app.s.orders.find(o=>o.id==='sample-1042').estimatedCost,48);app.s.draft.pdf={name:'Two.pdf',pages:2,bytes:100};app.s.draft.options={...defaults(),pages:2};app.go('request');assert.equal(document.getElementById('summary-total').textContent,'₱20.00');
  await app.backend.login(true);await app.backend.saveSettings({...app.s.settings,acceptingOrders:false});await app.backend.login(false);app.go('request');assert.equal(document.querySelector('[data-action="review"]').disabled,true);assert.match(document.body.textContent,/paused new requests/);
 });
 test('shop details are escaped and pickup guidance consistently refers to shops near campus',async t=>{
@@ -292,7 +362,7 @@ test('Safari autofilled credentials are read from the form before it is re-rende
  await app.onSubmit({target:document.getElementById('auth-form'),preventDefault(){}});
  assert.deepEqual(received,['safari@example.com','good-password-123','Safari Student']);
 });
-test('Google sign-in stays readable in light and dark themes while connecting', async t => {
+test('startup keeps sign-in hidden until the session check finishes and Google sign-in stays readable', async t => {
  const app = await setup(t);
  const stylesheet = document.createElement('style');
  stylesheet.textContent = await readFile(new URL('../dist/styles.css', import.meta.url), 'utf8');
@@ -300,12 +370,17 @@ test('Google sign-in stays readable in light and dark themes while connecting', 
  app.s.mode = 'live';
  for (const theme of ['light', 'dark']) {
   document.documentElement.dataset.theme = theme;
-  for (const ready of [false, true]) {
-   app.s.ready = ready;
+  app.s.ready = false;
+  app.render();
+  assert.match(document.querySelector('.startup [role="status"]').textContent,/Getting your print desk ready/);
+  assert.equal(document.querySelector('#auth-form'),null);
+  app.s.ready = true;
+  for (const busy of [true, false]) {
+   app.s.busy = busy;
    app.render();
    const button = document.querySelector('[data-action="google"]');
    assert.equal(button.textContent.trim(), 'Continue with Google');
-   assert.equal(button.disabled, !ready);
+   assert.equal(button.disabled, busy);
    const style = window.getComputedStyle(button);
    const rgb = value => {
     if (!value.startsWith('#')) return value.match(/\d+/g)?.map(Number);
@@ -313,8 +388,8 @@ test('Google sign-in stays readable in light and dark themes while connecting', 
     const channels = hex.length === 3 ? [...hex].map(digit => digit + digit) : hex.match(/../g);
     return channels.map(channel => parseInt(channel, 16));
    };
-   assert.deepEqual(rgb(style.color), ready ? [31,31,31] : [70,77,73]);
-   assert.deepEqual(rgb(style.backgroundColor), ready ? [255,255,255] : [244,246,244]);
+   assert.deepEqual(rgb(style.color), busy ? [70,77,73] : [31,31,31]);
+   assert.deepEqual(rgb(style.backgroundColor), busy ? [244,246,244] : [255,255,255]);
   }
  }
 });
@@ -492,14 +567,31 @@ test('a chat keeps recent messages visible and loads earlier messages on request
  assert.match(document.querySelector('.service-messages li').textContent,/Message 0/);
 });
 
-test('repeat printing prepares a fresh draft using current prices without submitting it',async t=>{
- const app=await setup(t);await app.backend.login(false);await app.backend.transition('sample-1043','Cancelled');const order=app.s.orders.find(o=>o.id==='sample-1043'),before=app.s.orders.length;
+test('repeat printing prepares a new color draft using current prices without changing the original order',async t=>{
+ const app=await setup(t);await app.backend.login(false);const order=app.s.orders.find(o=>o.id==='sample-1042'),before=app.s.orders.length;
  await app.backend.login(true);await app.backend.saveSettings({...app.s.settings,rates:{bw:5,color:15,legalExtra:2}});await app.backend.login(false);
- await app.prepareReorder(order);app.render();assert.equal(app.s.route,'request');assert.notEqual(app.s.draft.id,order.id);assert.equal(app.s.orders.length,before);assert.equal(app.s.draft.pdf.pages,4);assert.equal(document.getElementById('summary-total').textContent,'₱60.00');
+ await app.prepareReorder(order);app.render();assert.equal(app.s.route,'request');assert.notEqual(app.s.draft.id,order.id);assert.equal(app.s.orders.length,before);assert.equal(app.s.draft.pdf.pages,12);assert.equal(app.s.draft.options.color,true);assert.equal(order.options.color,false);assert.equal(document.getElementById('summary-total').textContent,'₱360.00');
 });
 test('a failed repeat download preserves the unfinished draft',async t=>{
  const app=await setup(t);await app.backend.login(false);await app.pick(await selectedFile(2));const id=app.s.draft.id;app.backend.bytes=async()=>{throw new Error('Offline');};
  await assert.rejects(()=>app.prepareReorder(app.s.orders[0]),/Offline/);assert.equal(app.s.draft.id,id);assert.equal(app.s.draft.pdf.pages,2);
+});
+
+test('restoring a legacy draft preserves its print mode and rate with the color switch removed', async t => {
+ const app = await setup(t);
+ await app.backend.login(false);
+ app.go('request');
+ await app.pick(await selectedFile(2));
+ const draft = app.s.draft;
+ draft.options.color = false;
+ assert.equal(await app.saveDraft(true),true);
+ app.s.draft = { ...draft, pdf:null, file:null, options:defaults() };
+ await app.loadDraft();
+ app.render();
+ assert.equal(app.s.draft.id,draft.id);
+ assert.equal(app.s.draft.options.color,false);
+ assert.equal(document.querySelector('[data-print-field="color"]'),null);
+ assert.equal(document.getElementById('summary-total').textContent,'₱4.00');
 });
 
 test("confirming rates keeps requests paused", async t => {
@@ -537,14 +629,14 @@ test("slides per side are reflected in the estimate, review and stored PDF", asy
  assert.deepEqual([...layout.options].map(option => Number(option.value)), [1,2,4,6,9]);
  layout.value = '4';
  app.onInput({target:layout});
- assert.equal(document.getElementById('summary-total').textContent, '₱6.00');
+ assert.equal(document.getElementById('summary-total').textContent, '₱30.00');
  assert.match(document.getElementById('summary-formula').textContent, /3 printed sides/);
  app.review();
  assert.match(document.querySelector("#modal-root").textContent, /Slides per side4 · 3 printed sides per copy/);
  await app.onClick({target:document.querySelector('[data-action="confirm"]'),preventDefault(){}});
  const order = app.s.orders.find(order => order.id === id);
  assert.equal(order.options.pages, 3);
- assert.equal(order.estimatedCost, 6);
+ assert.equal(order.estimatedCost, 30);
  assert.equal(order.fileName, 'iPhone (4 slides per side).pdf');
  const {openPdf} = await import('../src/pdf.mjs');
  const doc = await openPdf(await app.backend.bytes(order));
@@ -766,6 +858,7 @@ test('the mobile Orders view filters shops without changing the active order des
  window.happyDOM.setViewport({width:390,height:844});
  app.go('orders');
  const cards=()=>[...document.querySelectorAll('.inbox-order-card')];
+ assert.equal(document.querySelector('#main a[href="#services"]').textContent,'Service requests');
  assert.ok(cards().some(card=>card.dataset.shopId===''));
  assert.ok(cards().some(card=>card.dataset.shopId===shopId));
  assert.match(document.querySelector('.bottom-nav .nav-count').textContent,/1/);
@@ -803,18 +896,16 @@ test('the top picker accepts a batch and keeps print settings close to each file
  assert.deepEqual(cards.map(card => card.firstElementChild.querySelector('h3').textContent), names);
  assert.deepEqual(cards.map(card => document.getElementById(card.getAttribute('aria-labelledby')).textContent), names);
  assert.deepEqual(cards.map(card => [...card.querySelectorAll('[data-print-field]')].map(field => field.dataset.printField)),
-   Array(3).fill(['ranges', 'paper', 'slidesPerSide', 'actualSize', 'copies', 'color', 'duplex']));
+   Array(3).fill(['ranges', 'paper', 'slidesPerSide', 'actualSize', 'copies', 'duplex']));
  assert.deepEqual(cards.map(card => card.querySelector('input[type=number]').id), ['copies', 'file-0-copies', 'file-1-copies']);
  for (const [id, value] of [['copies', '2'], ['file-0-copies', '3'], ['file-1-copies', '4']]) {
   const target = document.getElementById(id);
   target.value = value;
   app.onInput({target});
  }
- for (const id of ['file-0-color', 'file-1-duplex']) {
-  const target = document.getElementById(id);
-  target.checked = true;
-  app.onInput({target});
- }
+ const duplex = document.getElementById('file-1-duplex');
+ duplex.checked = true;
+ app.onInput({target:duplex});
  const edit = (id, value) => {
   const target = document.getElementById(id);
   assert.ok(target, id);
@@ -835,16 +926,17 @@ test('the top picker accepts a batch and keeps print settings close to each file
  assert.deepEqual(reviewFiles.map(file => file.querySelector('dd').textContent),
    ['All 2 pages', 'All 3 pages', 'All 4 pages']);
  assert.deepEqual(reviewFiles.map(file => [...file.querySelectorAll('dd')].slice(2, 5).map(option => option.textContent)), [
-  ['2', 'Black & white', 'Single-sided'],
+  ['2', 'Color', 'Single-sided'],
   ['3', 'Color', 'Single-sided'],
-  ['4', 'Black & white', 'Double-sided']
+  ['4', 'Color', 'Double-sided']
  ]);
  await app.onClick({target:document.querySelector('[data-action="confirm"]'),preventDefault(){}});
  const submitted = app.s.orders.find(order => order.fileName === names[0]);
  assert.equal(submitted.options.copies, 2);
+ assert.equal(submitted.options.color, true);
  assert.equal(submitted.attachments[1].options.paper, 'Custom 200x330 mm');
  assert.deepEqual(submitted.attachments.map(({fileName,options}) => [fileName,options.copies,options.color,options.duplex]), [
-  ['Notes.pdf',3,true,false], ['Cover.pdf',4,false,true]
+  ['Notes.pdf',3,true,false], ['Cover.pdf',4,true,true]
  ]);
  app.go('orders');
  const shortcut=document.querySelector('.compact-action');

@@ -25,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.printease.app.shop.ShopSettingsContent
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -209,7 +210,8 @@ class ComposeTest {
             }
         }
         compose.onNodeWithText("Pages to print").performScrollTo().performTextInput("1-3, 5")
-        compose.onNodeWithText("₱8.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("₱40.00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Print in color").assertDoesNotExist()
         compose.onRoot().captureRoboImage("build/screenshots/request-selected-pages.png")
         compose.onNodeWithText("Pages to print").performScrollTo().performTextReplacement("11")
         compose.onNodeWithText("Review request").assertIsNotEnabled()

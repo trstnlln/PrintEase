@@ -64,7 +64,13 @@ export function shopCard(s, account = false, home = false, selection = "", queue
    <small>Collect and pay at the shop near campus.</small></div>`;
  const actions = `<div class="shop-actions">${selection}<a class="button outline" href="${e(mapsUrl)}" target="_blank" rel="noopener noreferrer">${icon('location')}${generic?'Find shops near campus':'View location'}</a>${shop.contactEmail?`<a class="button ${home && !selection ? "outline" : "ghost"}" href="mailto:${encodeURIComponent(shop.contactEmail)}">Email shop</a>`:''}${shop.facebookUrl?`<a class="button ghost" href="${e(shop.facebookUrl)}" target="_blank" rel="noopener noreferrer">Facebook</a>`:''}</div>`;
  const services = shopServices(shop, s.shopId, isNanoPrint);
- return `<section class="card shop-card ${account?'':'shop-overview'}${isNanoPrint?' shop-card--branded':''}">${shopMark}<div class="shop-info">${heading}${details}${queue === undefined ? "" : shopQueueSummary(queue)}${home ? "" : services}</div>${actions}${home ? services : ""}</section>`;
+ const queueSummary = queue === undefined ? "" : shopQueueSummary(queue);
+ const content = home
+   ? `<div class="shop-card-header">${shopMark}${heading}</div>
+     <div class="shop-info">${details}${queueSummary}</div>`
+   : `${shopMark}<div class="shop-info">${heading}${details}${queueSummary}${services}</div>`;
+ return `<section class="card shop-card ${account ? "" : "shop-overview"}${isNanoPrint ? " shop-card--branded" : ""}
+   ${home ? " shop-card--home" : ""}">${content}${actions}${home ? services : ""}</section>`;
 }
 
 function shopQueueSummary(queue) {

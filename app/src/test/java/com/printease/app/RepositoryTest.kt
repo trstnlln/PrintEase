@@ -60,7 +60,11 @@ class RepositoryTest {
             )
         val attributes = printAttributes(options, landscape = false)
         assertEquals(PrintAttributes.MediaSize.NA_LETTER, attributes.mediaSize)
-        assertEquals(PrintAttributes.COLOR_MODE_MONOCHROME, attributes.colorMode)
+        assertEquals(PrintAttributes.COLOR_MODE_COLOR, attributes.colorMode)
+        assertEquals(
+            PrintAttributes.COLOR_MODE_MONOCHROME,
+            printAttributes(options.copy(color = false), landscape = false).colorMode,
+        )
         assertEquals(PrintAttributes.DUPLEX_MODE_LONG_EDGE, attributes.duplexMode)
         val output = ByteArrayOutputStream()
         writeOrderPrintPdf(
@@ -362,7 +366,7 @@ class RepositoryTest {
         repo.demoSignIn(true)
         repo.saveSettings(repo.state.value.settings.copy(rates = PrintRates(5, 15, 3)))
         val restored = DemoRepository(context, documents)
-        assertEquals(16L, restored.state.value.orders.first { it.id == "snapshot" }.total)
+        assertEquals(48L, restored.state.value.orders.first { it.id == "snapshot" }.total)
         assertEquals(options, restored.state.value.orders.first { it.id == "snapshot" }.options)
         assertEquals(5L, restored.state.value.settings.rates.bw)
         restored.saveSettings(restored.state.value.settings.copy(acceptingOrders = false))

@@ -1,5 +1,6 @@
 import * as db from './db.mjs';
 import {apiUrl} from './hosting.mjs';
+import {abortable} from './abort.mjs';
 
 const hash=async text=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),b=>b.toString(16).padStart(2,'0')).join('');
 const keyBytes=value=>Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
@@ -35,23 +36,51 @@ export async function reconcilePushUser(uid){
  if(owner&&owner.uid!==uid)await disablePush(null);
  return pushState(uid);
 }
+
+async function subscribeDevice(manager,applicationServerKey){
+ const options={userVisibleOnly:true,applicationServerKey};
+ const existing=await manager.getSubscription();
+ if(existing){
+  const current=new Uint8Array(existing.options?.applicationServerKey||[]);
+  if(!current.length||current.length===applicationServerKey.length&&current.every((value,index)=>value===applicationServerKey[index]))return existing;
+  await existing.unsubscribe();
+ }
+ try{return await manager.subscribe(options);}
+ catch(error){if(error?.name!=='AbortError')throw error;}
+ // Chrome can temporarily lose the connection to its push service during registration.
+ await new Promise(resolve=>setTimeout(resolve,600));
+ return await manager.getSubscription() ?? manager.subscribe(options);
+}
+
 // Call directly inside a click handler: iPhone requires the permission prompt to start
 // during the user gesture, before network or service-worker awaits.
 export function enablePush(user){
  if(!pushSupported())return Promise.reject(new Error('On iPhone, add PrintEase to your Home Screen in Safari, then open it there to enable alerts. Use a browser that supports notifications.'));
+ if(!user)return Promise.reject(new Error('Sign in before enabling alerts.'));
+ if(navigator.onLine===false)return Promise.reject(new Error('Reconnect to the internet, then enable pickup alerts again.'));
  const permission=Notification.requestPermission();
  return (async()=>{
   if(await permission!=='granted')throw new Error('Allow notifications in your browser settings, then try again.');
-  if(!user)throw new Error('Sign in before enabling alerts.');
-  const response=await fetch(apiUrl('/api/push/config'),{cache:'no-store',signal:AbortSignal.timeout(15000)}),config=await response.json();
-  if(!response.ok||!config.enabled)throw new Error('Background alerts are not available yet. Keep PrintEase open for updates.');
-  const registration=await navigator.serviceWorker.ready;
-  let subscription=await registration.pushManager.getSubscription();
-  if(subscription){
-   const current=new Uint8Array(subscription.options?.applicationServerKey||[]),expected=keyBytes(config.publicKey);
-   if(current.length&&!(current.length===expected.length&&current.every((v,i)=>v===expected[i]))){await subscription.unsubscribe();subscription=null;}
+  let applicationServerKey;
+  try{
+   const response=await fetch(apiUrl('/api/push/config'),{cache:'no-store',signal:AbortSignal.timeout(15000)});
+   const config=await response.json();
+   if(response.ok&&config.enabled&&typeof config.publicKey==='string')applicationServerKey=keyBytes(config.publicKey);
+  }catch{
+   throw new Error('PrintEase could not connect to the alert service. Try again in a moment.');
   }
-  subscription ||= await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(config.publicKey)});
+  if(applicationServerKey?.length!==65||applicationServerKey[0]!==4){
+   throw new Error('Background alerts are unavailable right now. Check Orders for updates.');
+  }
+  let registration;
+  try{registration=await abortable(navigator.serviceWorker.ready,AbortSignal.timeout(10000));}
+  catch{throw new Error('PrintEase could not finish preparing alerts. Reopen the app, then try again.');}
+  let subscription;
+  try{subscription=await subscribeDevice(registration.pushManager,applicationServerKey);}
+  catch(error){
+   if(error?.name==='NotAllowedError')throw new Error('Allow notifications for PrintEase in your browser settings, then try again.');
+   throw new Error('Your browser could not register this device for alerts. Check your connection and notification settings, then try again.');
+  }
   await pushRequest(user,'subscriptions',subscription.toJSON());
   await db.put('settings',{id:'push-owner',uid:user.uid});
   return {supported:true,enabled:true};

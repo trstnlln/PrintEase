@@ -35,7 +35,7 @@ function validateShop(s) {
   for (const [key, min] of [["bw", 1], ["color", 1], ["legalExtra", 0]]) if (!Number.isSafeInteger(s.rates?.[key]) || s.rates[key] < min || s.rates[key] > 1e3) throw new Error("Enter whole-peso rates from \u20B11\u2013\u20B11,000 (Legal surcharge may be \u20B10).");
   return ["Nano Alangilan", "Nano Print Alangilan"].includes(s.name) ? { ...s, name: "Nano Print Alangilan", address: s.address === "Near BSU Alangilan campus" ? "Neptune St., Golden Country Homes, Alangilan, Batangas City" : s.address, pickupHours: s.pickupHours === "Confirm pickup hours with the shop" ? "6:00 AM\u201310:00 PM" : s.pickupHours } : s;
 }
-const defaults = () => ({ paper: "A4", pages: 1, copies: 1, color: false, duplex: false, pageRanges: [] });
+const defaults = () => ({ paper: "A4", pages: 1, copies: 1, color: true, duplex: false, pageRanges: [] });
 function parsePageRanges(text, pages) {
   if (!text.trim()) return [];
   const ranges = text.split(",").map((part) => {

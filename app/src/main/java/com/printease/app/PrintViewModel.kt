@@ -2,14 +2,11 @@ package com.printease.app
 
 import android.app.Application
 import android.net.Uri
-import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.printease.app.draft.PrintDraftStore
 import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.FirebaseAuthException
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.storage.StorageException
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -59,15 +56,17 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     val route = saved.getStateFlow("route", "home")
     val selectedId = saved.getStateFlow("selected", "")
     internal val selectedService = saved.getStateFlow("selectedService", "")
-    val pdf = MutableStateFlow(restorePdf())
-    val attachments = MutableStateFlow(restoreAttachments())
+    private val draftStore = PrintDraftStore(saved, documents)
+    val pdf = MutableStateFlow(draftStore.restorePdf())
+    val attachments = MutableStateFlow(draftStore.restoreAttachments())
     val options =
         MutableStateFlow(
             PrintOptions(
                 saved["paper"] ?: "A4",
                 pdf.value?.pages ?: 1,
                 saved["copies"] ?: 1,
-                saved["color"] ?: false,
+                if (pdf.value == null && saved.get<String>("revisionId") == null) true
+                else saved["color"] ?: false,
                 saved["duplex"] ?: false,
                 runCatching { parsePageRanges(saved["pageRanges"] ?: "", pdf.value?.pages ?: 1) }
                     .getOrDefault(emptyList()),
@@ -98,66 +97,9 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
             saved["draftId"] = value
         }
 
-    private fun restorePdf(): PdfFile? {
-        val path = saved.get<String>("pdfPath") ?: return null
-        if (!File(path).exists()) return null
-        return runCatching { documents.inspect(File(path), saved["pdfName"] ?: "Document.pdf") }
-            .getOrNull()
-    }
-
-    private fun restoreAttachments(): List<AttachmentDraft> =
-        saved.get<ArrayList<Bundle>>("attachments").orEmpty().take(MAX_ATTACHMENTS).mapNotNull {
-            item ->
-            runCatching {
-                    val path = requireNotNull(item.getString("path"))
-                    val pdf = documents.inspect(File(path), item.getString("name", "Document.pdf"))
-                    val options =
-                        PrintOptions(
-                            item.getString("paper", "A4"),
-                            pdf.pages,
-                            item.getInt("copies", 1),
-                            item.getBoolean("color"),
-                            item.getBoolean("duplex"),
-                            actualSize = item.getBoolean("actualSize"),
-                            slidesPerSide = item.getInt("slidesPerSide", 1),
-                        )
-                    AttachmentDraft(
-                        pdf,
-                        options,
-                        PrintOptionText(options).let { defaults ->
-                            PrintOptionText(
-                                item.getString("copiesText", defaults.copies),
-                                item.getString("rangesText", defaults.ranges),
-                                item.getString("paperWidth", defaults.width),
-                                item.getString("paperHeight", defaults.height),
-                            )
-                        },
-                    )
-                }
-                .getOrNull()
-        }
-
     private fun saveAttachments(items: List<AttachmentDraft>) {
         attachments.value = items
-        saved["attachments"] =
-            ArrayList(
-                items.map { item ->
-                    Bundle().apply {
-                        putString("path", item.pdf.path)
-                        putString("name", item.pdf.name)
-                        putString("paper", item.options.paper)
-                        putInt("copies", item.options.copies)
-                        putBoolean("color", item.options.color)
-                        putBoolean("duplex", item.options.duplex)
-                        putBoolean("actualSize", item.options.actualSize)
-                        putInt("slidesPerSide", item.options.slidesPerSide)
-                        putString("copiesText", item.input.copies)
-                        putString("rangesText", item.input.ranges)
-                        putString("paperWidth", item.input.width)
-                        putString("paperHeight", item.input.height)
-                    }
-                }
-            )
+        draftStore.saveAttachments(items)
     }
 
     fun addFiles(uris: List<Uri>) = action {
@@ -414,14 +356,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         saved["revisionId"] = null as String?
         saved["revisionNote"] = null as String?
         saved.remove<Long>("revisionVersion")
-        options.value = PrintOptions()
-        saved["paper"] = "A4"
-        saved["copies"] = 1
-        saved["color"] = false
-        saved["actualSize"] = false
-        saved["duplex"] = false
-        saved["slidesPerSide"] = 1
-        saved["pageRanges"] = ""
+        setOptions(PrintOptions())
     }
 
     fun clearAuthError() {
@@ -532,7 +467,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         }
         val restoredOptions =
             try {
-                order.options.copy(pages = imported.pages)
+                order.options.copy(pages = imported.pages, color = revision == null || order.options.color)
             } catch (error: Exception) {
                 File(imported.path).delete()
                 throw error
@@ -546,7 +481,8 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
                     File(copy.path).delete()
                     error("An additional PDF no longer matches its page count.")
                 }
-                preparedAttachments += AttachmentDraft(copy, record.options)
+                val choices = record.options.copy(color = revision == null || record.options.color)
+                preparedAttachments += AttachmentDraft(copy, choices)
             }
             check(shop.value.session?.uid == session.uid) { "Your account changed. Sign in again." }
         } catch (error: Exception) {
@@ -654,41 +590,3 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         super.onCleared()
     }
 }
-
-fun friendlyError(e: Exception): String =
-    when (e) {
-        is com.google.firebase.FirebaseNetworkException ->
-            "You appear to be offline. Check your internet connection and try again."
-        is androidx.credentials.exceptions.NoCredentialException ->
-            "No Google account is available. Add an account to this device and check that Google Play services are enabled."
-        is androidx.credentials.exceptions.GetCredentialProviderConfigurationException ->
-            "Google sign-in needs Google Play services. Use a supported phone or a Google Play emulator."
-        is androidx.credentials.exceptions.GetCredentialException ->
-            "Google sign-in could not finish. Check your connection and the Firebase Google provider, signing fingerprints, and updated configuration file."
-        is FirebaseAuthException ->
-            when {
-                e.message.orEmpty().contains("CONFIGURATION_NOT_FOUND", ignoreCase = true) ->
-                    "Firebase Authentication is not ready. Enable Google or Email/Password sign-in in your Firebase project."
-                else ->
-                    when (e.errorCode) {
-                        "ERROR_OPERATION_NOT_ALLOWED" ->
-                            "This sign-in method is disabled. Enable it in Firebase Authentication and try again."
-                        "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
-                            "This email uses another sign-in method. Sign in with that method first."
-                        "ERROR_INVALID_EMAIL" -> "Enter a valid email address."
-                        "ERROR_EMAIL_ALREADY_IN_USE" ->
-                            "This email is registered. Sign in or reset your password."
-                        "ERROR_WEAK_PASSWORD" ->
-                            "Choose a stronger password with at least 8 characters."
-                        "ERROR_TOO_MANY_REQUESTS" ->
-                            "Too many attempts. Please wait a moment before trying again."
-                        else ->
-                            "Could not sign in. Check your email, password, and internet connection."
-                    }
-            }
-        is FirebaseFirestoreException ->
-            "Could not save or sync the request. Check your connection and Firebase rules, then review Orders before retrying."
-        is StorageException ->
-            "The document could not transfer. Check your connection and retry this draft."
-        else -> e.message?.takeIf { it.length <= 250 } ?: "Something went wrong. Please try again."
-    }

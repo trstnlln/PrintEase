@@ -32,7 +32,7 @@ export class ShopDirectory {
       this.loading = false;
       this.error = null;
     }
-    const route = uid && state.online && ["home", "account", "shops", "detail", "orders"].includes(state.route)
+    const route = uid && state.online && ["home", "account", "shops", "print-shop", "detail", "orders"].includes(state.route)
       ? state.route : null;
     const refresh = route && route !== this.route;
     this.route = route;
@@ -145,7 +145,7 @@ function selectShopAction(state, shop, disabled) {
   return `<button class="button outline" data-action="select-shop" data-id="${e(shop.id)}" aria-label="Open ${e(shop.name)}" ${disabled}>${shop.archived ? "View past orders" : "Open shop"}</button>`;
 }
 
-function shopTile(state, shop, disabled) {
+function shopTile(state, shop, disabled, selection = selectShopAction(state, shop, disabled)) {
   const canEdit = state.session.admin && (state.session.manageShops || shop.id === state.shopId);
   const photo = shopPhotoUrl(shop.id, shop.media);
   const mapUrl = googleMapsUrl(shop.media?.mapUrl);
@@ -165,9 +165,33 @@ function shopTile(state, shop, disabled) {
         state.session.manageShops && (shop.id || state.nanoStaffAvailable) && !shop.archived ?
           `<button class="button outline" data-action="add-shop-staff" data-id="${e(shop.id)}" ${disabled}>Add staff</button>` : ""}
       ${state.session.manageShops && state.shopArchiveAvailable && !shop.archived ? `<button class="button outline" data-action="delete-shop" data-id="${e(shop.id)}" ${disabled}>Delete shop</button>` : ""}
-      ${selectShopAction(state, shop, disabled)}
+      ${selection}
     </div>
   </article>`;
+}
+
+export function printRequestShops(state, directory) {
+  const shops = state.shopsAvailable ? listedShops(state, directory) : [{ ...state.settings, id: state.shopId || "" }];
+  return shops.filter(shop => !shop.archived);
+}
+
+export function printShopPicker(state, directory) {
+  const disabled = state.busy || !state.online ? "disabled" : "";
+  const selected = state.shopId || "";
+  const stores = printRequestShops(state, directory);
+  const tiles = stores.map(shop => {
+    const blocked = state.busy || !shop.acceptingOrders || (shop.id !== selected && !state.online);
+    const action = `<button type="button" class="button" data-action="request-at-shop" data-id="${e(shop.id)}"
+      aria-label="Print at ${e(shop.name)}" ${blocked ? "disabled" : ""}>Print here</button>`;
+    return shopTile(state, shop, disabled, action);
+  });
+  return `<div class="page-title"><div><h1>Choose a print shop</h1>
+    <p class="muted">Send your files to the shop where you’ll pick up your prints.</p></div></div>
+    <section class="stack" aria-label="Available print shops">
+      ${directoryStatus(directory, disabled)}
+      ${!state.online && state.shopsAvailable ? '<p class="notice">Reconnect to choose a different shop.</p>' : ""}
+      ${tiles.length ? `<div class="grid shop-list">${tiles.join("")}</div>` : '<p class="muted">No shops are available right now.</p>'}
+    </section>`;
 }
 
 export function homeShopList(state, directory, inbox) {

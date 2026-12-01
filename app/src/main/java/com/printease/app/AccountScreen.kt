@@ -10,6 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.printease.app.shop.PickupAlertsCard
+import com.printease.app.shop.ShopCard
 
 @Composable
 fun AccountContent(

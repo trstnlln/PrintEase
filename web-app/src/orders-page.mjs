@@ -1,4 +1,5 @@
 import { escapeHtml as e, terminal } from "./model.mjs";
+import { serviceRequestsLink } from "./service-desk.mjs";
 import { icon, orderCard, orderFilters, submissionBanner } from "./view.mjs";
 
 export function inboxOrdersList(state, inbox) {
@@ -36,26 +37,29 @@ export function ordersPage(state, inbox, directory) {
     [scopes.some(scope => scope.limited), "Showing the latest 500 requests per shop."],
     [!state.online || scopes.some(scope => scope.cached), "Showing saved orders while updates sync."]
   ].filter(([when]) => when).map(([, label]) => `<p class="notice" role="status">${label}</p>`).join("");
-  return `<div class="page-title orders-page-title">
-    <div><h1>Your orders</h1><p class="muted">Track print requests from all shops in one place.</p></div>
-    ${unread ? `<span class="badge orders-update-count">${unread} with new updates</span>` : ""}
-  </div>
-  ${submissionBanner(state)}
-  ${notices}
-  ${scopes.some(scope => scope.error) || directory.error ?
-    '<button class="button outline" data-action="reload-orders">Reload orders</button>' : ""}
-  <div class="card inbox-toolbar">
-    <label>Print shop
-      <select id="order-shop-filter"><option value="all">All print shops</option>${select}</select>
-    </label>
-    <label>Search
-      <input id="order-search" type="search" placeholder="File, shop, or queue number" value="${e(state.search)}">
-    </label>
-    ${orderFilters(state)}
-  </div>
-  <section class="orders-list inbox-orders" id="orders-list" aria-label="Print requests">
-    ${inboxOrdersList(state, inbox)}
-  </section>
-  <p class="inbox-history"><a class="text-action" href="#history">Find older orders</a>
-    <small>Search in ${e(state.settings.name)}.</small></p>`;
+  return `<div class="customer-orders">
+    <header class="page-title orders-page-title">
+      <div><h1>Your orders</h1><p class="muted">Track print requests from all shops in one place.</p></div>
+      ${unread ? `<span class="badge orders-update-count">${unread} with new updates</span>` : ""}
+    </header>
+    ${submissionBanner(state)}
+    ${serviceRequestsLink(state)}
+    ${notices}
+    ${scopes.some(scope => scope.error) || directory.error ?
+      '<button class="button outline" data-action="reload-orders">Reload orders</button>' : ""}
+    <div class="card inbox-toolbar">
+      <label>Print shop
+        <select id="order-shop-filter"><option value="all">All print shops</option>${select}</select>
+      </label>
+      <label>Search
+        <input id="order-search" type="search" placeholder="File, shop, or queue number" value="${e(state.search)}">
+      </label>
+      ${orderFilters(state)}
+    </div>
+    <section class="orders-list inbox-orders" id="orders-list" aria-label="Print requests">
+      ${inboxOrdersList(state, inbox)}
+    </section>
+    <p class="inbox-history"><a class="text-action" href="#history">Find older orders</a>
+      <small>Search in ${e(state.settings.name)}.</small></p>
+  </div>`;
 }

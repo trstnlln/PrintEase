@@ -29,6 +29,16 @@ export class PreviewDialog {
     return this.showPages();
   }
 
+  toggleFit(button) {
+    const preview = this.current;
+    if (!preview?.pages) return;
+    const area = this.dialog.querySelector("#preview-pages");
+    const fitWidth = area.dataset.fit !== "width";
+    area.dataset.fit = fitWidth ? "width" : "page";
+    button.textContent = fitWidth ? "Fit page" : "Fit width";
+    preview.pages.jump(preview.page);
+  }
+
   async print(button) {
     const preview = this.current;
     if (!preview?.doc || !preview.canPrint || !this.isAdmin() || preview.printController) return;
@@ -69,14 +79,40 @@ export class PreviewDialog {
   async open(name, load, options, adminPrint = false, canDownload = true) {
     const canPrint = !!options && adminPrint && typeof window.print === "function";
     const downloadName = /\.pdf$/i.test(name) ? name : name + ".pdf";
-    const printSettings = canPrint
+    const printSettings = options
       ? `${e(paperLabel(options.paper))} · ${options.copies} ${options.copies === 1 ? "copy" : "copies"} · ${options.color ? "Color" : "Black & white"} · ${options.duplex ? "Double-sided" : "Single-sided"}`
       : "";
-    const actions = canDownload ? `<div class="preview-file-actions"><div class="row">
+    const actions = canDownload ? `<div class="preview-file-actions">
       ${canPrint ? `<button class="button" type="button" data-action="preview-print" disabled>${icon("printer")}Print</button>` : ""}
-      <a id="pdf-download" class="button outline hidden" download="${e(downloadName)}">${icon("download")} Download PDF</a></div>
-      ${canPrint ? `<p class="small" id="print-job-status" role="status">${printSettings}</p>` : ""}</div>` : "";
-    this.dialog = this.openDialog(`<div class="preview-shell"><header class="preview-head"><h2 class="grow">${e(name)}</h2><button class="icon-button" data-action="close-modal" aria-label="Close PDF">${icon("close")}</button></header>${options ? `<div class="preview-settings"><p><strong>${e(paperLabel(options.paper))}</strong> · ${e(printScaleLabel(options))}</p><p class="small">Dashed lines show estimated printer margins.</p><p class="danger-text" id="preview-clipped" role="status" hidden></p><button class="text-action" data-action="preview-layout">View original PDF</button></div>` : ""}${actions}<div class="preview-pages" id="preview-pages" role="region" aria-label="Scrollable PDF pages" tabindex="0"><div class="spinner" aria-label="Loading PDF"></div></div><footer class="preview-footer"><button class="button outline" data-action="preview-prev" disabled>Previous</button><span id="page-label" class="small">Loading\u2026</span><button class="button outline" data-action="preview-next" disabled>Next</button></footer></div>`);
+      <a id="pdf-download" class="button outline hidden" download="${e(downloadName)}">${icon("download")} Download PDF</a></div>` : "";
+    this.dialog = this.openDialog(`<div class="preview-shell">
+      <header class="preview-head">
+        <div class="grow"><h2>${e(name)}</h2>
+          ${options ? `<p class="small preview-print-settings">${printSettings} · ${e(printScaleLabel(options))}</p>` : ""}
+        </div>
+        <button type="button" class="icon-button" data-action="close-modal" aria-label="Close PDF">${icon("close")}</button>
+      </header>
+      <div class="preview-toolbar">
+        <div class="preview-view-actions">
+          ${options ? `<button type="button" class="button outline" data-action="preview-layout" disabled>View original PDF</button>` : ""}
+          <button type="button" class="button outline" data-action="preview-fit" disabled>Fit width</button>
+        </div>
+        ${actions}
+      </div>
+      <div class="preview-pages" id="preview-pages" role="region" aria-label="Scrollable PDF pages" tabindex="0"><div class="spinner" role="status" aria-label="Loading PDF"></div></div>
+      <footer class="preview-footer">
+        <div class="preview-pager">
+          <button type="button" class="button outline" data-action="preview-prev" disabled>Previous</button>
+          <span id="page-label" class="small" role="status">Loading…</span>
+          <button type="button" class="button outline" data-action="preview-next" disabled>Next</button>
+        </div>
+        ${options ? `<div class="preview-notes">
+          <p class="small" id="preview-margins">Dashed lines show estimated printer margins.</p>
+          <p class="small danger-text" id="preview-clipped" role="status" hidden></p>
+          ${canPrint ? `<p class="small" id="print-job-status" role="status"></p>` : ""}
+        </div>` : ""}
+      </footer>
+    </div>`);
     const current = { doc: null, page: options?.pageRanges?.[0]?.start ?? 1, url: null, pages: null, options, layout: !!options, canPrint, printJob: null, printController: null };
     this.current = current;
     try {
@@ -112,11 +148,16 @@ export class PreviewDialog {
     const area = this.dialog.querySelector("#preview-pages");
     const label = this.dialog.querySelector("#page-label");
     const note = this.dialog.querySelector("#preview-clipped");
+    const margins = this.dialog.querySelector("#preview-margins");
     const toggle = this.dialog.querySelector('[data-action="preview-layout"]');
     const previous = this.dialog.querySelector('[data-action="preview-prev"]');
     const next = this.dialog.querySelector('[data-action="preview-next"]');
     const layout = p.layout;
-    if (toggle) toggle.textContent = layout ? "View original PDF" : "View print layout";
+    if (toggle) {
+      toggle.disabled = false;
+      toggle.textContent = layout ? "View original PDF" : "View print layout";
+      margins.hidden = !layout;
+    }
     p.pages?.dispose();
     p.pages = mountPreviewPages(area, {
       pages: p.doc.numPages,
@@ -137,6 +178,7 @@ export class PreviewDialog {
         }
       }
     });
+    this.dialog.querySelector('[data-action="preview-fit"]').disabled = false;
   }
   changePage(delta) {
     const p = this.current;

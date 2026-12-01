@@ -245,9 +245,6 @@ internal fun PrintOptionsEditor(
         },
     )
     HorizontalDivider()
-    PreferenceSwitch("Print in color", "Off for black & white", options.color, !busy) {
-        onChange(options.copy(color = it), input)
-    }
     PreferenceSwitch("Double-sided", "Use both sides to save paper", options.duplex, !busy) {
         onChange(options.copy(duplex = it), input)
     }

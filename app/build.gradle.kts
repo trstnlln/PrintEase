@@ -3,8 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-// Demo builds do not need a Firebase account. Live builds use this local file.
-if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
+// The Android client in this file is registered only for the live application ID.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+    tasks.matching { it.name.startsWith("processDemo") && it.name.endsWith("GoogleServices") }
+        .configureEach { enabled = false }
+}
 android {
     namespace = "com.printease.app"
     compileSdk = 35

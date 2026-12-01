@@ -19,8 +19,12 @@ function shell(s, content) {
     ["orders", session.admin ? "Queue" : "Orders", "orders"],
     ["account", "Account", "account"]
   ];
-  const active = ["request", "detail", "history", "order-messages"].includes(s.route) ? "orders" : s.route;
-  const section = { detail: "Order details", request: "New print request", shops: "Print shops" }[s.route]
+  const active = {
+    "print-shop": "orders", request: "orders", detail: "orders", history: "orders", "order-messages": "orders",
+    services: "orders", "service-new": "orders", "service-detail": "orders",
+    settings: "account", shops: session.admin ? "account" : "home"
+  }[s.route] || s.route;
+  const section = { detail: "Order details", request: "New print request", shops: "Print shops", "print-shop": "Choose a print shop" }[s.route]
     || nav.find(([route]) => route === s.route)?.[1] || "Home";
   const role = session.manageShops ? "PrintEase Admin" : session.admin ? "Shop Staff" : "";
   const manageShops = session.manageShops && s.shopsAvailable;
@@ -62,8 +66,7 @@ function shell(s, content) {
       <main id="main" tabindex="-1" class="main ${s.route === "request" ? "request-page" :
         s.route === "home" && !session.admin ? "customer-home" : ""}">${content}</main>
     </div>
-    ${["home", "orders", "account"].includes(s.route)
-      ? `<nav class="bottom-nav" aria-label="Mobile navigation">${navigation(true)}</nav>` : ""}
+    <nav class="bottom-nav" aria-label="Mobile navigation">${navigation(true)}</nav>
   </div>`;
 }
 function accountView(s) {
@@ -111,10 +114,10 @@ function pickupAlertSettings(s) {
     <h2>Pickup alerts from Nano</h2>
     <p class="small">${push.enabled ? "Alerts are enabled on this device." :
       "Enable background pickup alerts from Nano Print Alangilan. On iPhone, install PrintEase from Safari first."}</p>
-    ${button(push.enabled ? "Turn off alerts" : "Enable pickup alerts", push.enabled ? "push-disable" : "push-enable",
+    ${button(push.enabled ? "Turn off alerts" : push.enabling ? "Enabling pickup alerts…" : "Enable pickup alerts", push.enabled ? "push-disable" : "push-enable",
       { cls: "outline", disabled: s.busy || push.syncing })}
     ${push.enabled ? button("Send a test alert", "push-test", { cls: "ghost", disabled: s.busy }) : ""}
-    ${push.message ? `<p class="notice" role="status">${e(push.message)}</p>` : ""}
+    ${push.message ? `<p class="notice${push.error ? " error" : ""}" role="${push.error ? "alert" : "status"}">${e(push.message)}</p>` : ""}
     <small>Open Orders for the latest updates from your shops.</small>
   </section>`;
 }

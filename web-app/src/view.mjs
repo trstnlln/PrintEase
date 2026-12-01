@@ -1,5 +1,5 @@
 import { badge, brand, button, icon, themeToggle } from "./ui.mjs";
-import { servicesAvailable } from "./service-desk.mjs";
+import { serviceRequestsLink, servicesAvailable } from "./service-desk.mjs";
 import { catalog, MAX_SERVICE_PRICE, offeredServices } from "./service-catalog.mjs";
 import { currentTransfer, requestTransferView } from "./request-transfer.mjs";
 import { queueWorkspaceEnabled, queueWorkspaceView } from "./queue-workspace.mjs";
@@ -19,6 +19,10 @@ export function installSteps() {
       <ol class="install-steps"><li>Tap <b>Share</b> ${icon("share")}.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol></div></div>
     <small>Open PrintEase from your Home screen and sign in. Live orders need an internet connection.</small>`;
 }
+export function startupView() {
+  return `<main id="main" class="startup" tabindex="-1"><img src="/assets/logo.png" alt=""><h1>PrintEase</h1>
+    <p role="status">Getting your print desk ready…</p></main>`;
+}
 function authView(s) {
   const demo = s.mode === "demo";
   return `<div class="auth"><div class="auth-theme">${themeToggle()}</div><section class="auth-story">${brand()}<div><div class="eyebrow">Made for your campus</div><h1 class="headline">A little less queue.<br><span>A little more you.</span></h1><p class="lead">Your documents, printed on your schedule. Submit from anywhere. Pick up when it\u2019s ready.</p><div class="auth-art" aria-hidden="true"><div class="paper-preview"><div class="row between"><span class="pdf-icon">${icon("pdf")}</span><span class="badge">PDF \xB7 ${MAX_FILE_MB} MB max</span></div><h3 style="margin-top:16px">Your next great idea.pdf</h3><div class="paper-line"></div><div class="paper-line"></div><div class="paper-line short"></div><div class="row between" style="margin-top:22px"><span class="small">From upload to pickup</span>${icon("right")}</div></div><div class="ready-float"><div class="row">${icon("ready")}<div><b>Printed, without the wait.</b><div class="small">Make room for your next class.</div></div></div></div></div></div><p class="small">Print online \xB7 Collect near BSU Alangilan</p></section><main id="main" class="auth-main"><div class="auth-form stack"><div class="auth-mobile-intro" style="display:none">${brand()}<div class="eyebrow">Your campus. Your time.</div><h1>Great prints.<br>Less waiting.</h1><p class="muted">Submit your PDF, follow the queue, and pick up when it\u2019s ready.</p></div><div><span class="badge">${demo ? "LOCAL DEMO" : "PRINTEASE FOR THE WEB"}</span><h2>${demo ? "Try a smoother print day." : s.auth.register ? "Create your account" : "Welcome back."}</h2><p class="small">${demo ? "Explore both sides of the print shop. Demo orders stay in this browser." : "Your nearby print shop, wherever you are."}</p></div>${s.syncError ? `<div class="notice error">${icon("info")}<span>${e(s.syncError)}</span></div>` : ""}${demo ? `<div class="card stack">${button("Continue as customer", "demo-student", { icon: "account", disabled: s.busy })}${button("Explore the shop workspace", "demo-admin", { icon: "store", cls: "outline", disabled: s.busy })}<small>No real accounts or cloud uploads. Files are saved only in this browser.</small></div>${button("Back to Google sign-in", "use-live", { cls: "ghost", disabled: s.busy })}` : `<div class="card stack"><button class="button google full" data-action="google" ${s.busy || !s.ready ? "disabled" : ""}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.39-.18-2.05H12v3.88h5.38c-.23 1.25-.94 2.31-2 3.02v2.51h3.24c1.9-1.75 2.98-4.32 2.98-7.36z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.42l-3.24-2.51c-.9.6-2.05.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.07v2.59C4.72 19.76 8.1 22 12 22z"/><path fill="#FBBC05" d="M6.41 13.91a6 6 0 0 1 0-3.82V7.5H3.07a10 10 0 0 0 0 9z"/><path fill="#EA4335" d="M12 5.97c1.47 0 2.79.51 3.83 1.51l2.87-2.87C16.96 3 14.7 2 12 2a10 10 0 0 0-8.93 5.5l3.34 2.59C7.2 7.73 9.4 5.97 12 5.97z"/></svg>Continue with Google</button><div class="divider">or use email</div><form id="auth-form" class="form">${s.auth.error ? `<div class="notice error auth-error" role="alert">${icon("info")}<span>${e(s.auth.error)}</span></div>` : ""}${s.auth.register ? `<label>Full name<input id="auth-name" name="name" autocomplete="name" minlength="2" maxlength="200" value="${e(s.auth.name)}" required ${s.busy ? "disabled" : ""}></label>` : ""}<label>Email address<input id="auth-email" name="email" autocomplete="email" type="email" value="${e(s.auth.email)}" placeholder="you@example.com" required ${s.busy ? "disabled" : ""}></label><label>Password<span class="pass-field"><input id="auth-password" name="password" autocomplete="${s.auth.register ? "new-password" : "current-password"}" type="${s.auth.visible ? "text" : "password"}" value="${e(s.auth.password)}" ${s.auth.register ? 'minlength="8"' : ""} required ${s.busy ? "disabled" : ""}><button type="button" data-action="toggle-password" aria-label="${s.auth.visible ? "Hide" : "Show"} password">${icon("eye")}</button></span>${s.auth.register ? "<small>At least 8 characters</small>" : ""}</label><button class="button full" type="submit" ${s.busy || !s.ready ? "disabled" : ""}>${s.busy ? "Please wait\u2026" : !s.ready ? "Connecting\u2026" : s.auth.register ? "Create account" : "Sign in"}</button></form>${!s.auth.register ? '<button class="inline-link" data-action="reset-password">Reset password</button>' : ""}<button class="inline-link" data-action="toggle-auth">${s.auth.register ? "Already registered? Sign in" : "New here? Create an account"}</button></div><button class="text-action" data-action="use-demo">Explore the demo first ${icon("right")}</button>`}<p class="small">${icon("phone")} <button class="inline-link" data-action="install">Install on your phone</button></p></div></main></div>`;
@@ -28,7 +32,7 @@ function orderCard(order, admin, shop = null, readOnly = false, selected) {
   const price = review?.quote != null ? pesos(review.quote)
     : requiresPaperQuote(options.paper) || order.attachments?.length ? "Shop quote" : pesos(orderTotal(order));
   const document = admin ? e(order.studentName)
-    : `${options.pages} pages · ${options.copies} copies · ${e(paperLabel(options.paper))}`;
+    : `${options.pages} ${options.pages === 1 ? "page" : "pages"} · ${options.copies} ${options.copies === 1 ? "copy" : "copies"} · ${e(paperLabel(options.paper))}`;
   const position = queue ? `Queue #${String(queue).padStart(3, "0")} · ${e(order.queueDay)}`
     : `Submitted ${e(dateLabel(order.createdAt))}`;
   const pickup = shop && !terminal.includes(order.status)
@@ -130,7 +134,7 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
     ${connection ? `<div class="notice">${icon("wifi")}<span>${e(connection)}</span></div>` : ""}
     ${printQueue && priorities ? `<div class="queue-priorities">${priorities}</div>` : priorities}
     ${overview ? (admin ? "" : homePrintPanel(s)) + shopList : changeShopButton(s)}
-    ${serviceEntry(s)}
+    ${admin ? staffServiceEntry(s) : overview ? "" : serviceRequestsLink(s)}
     ${overview ? dashboardOverview(s, shopList) : ""}
     <section${printQueue ? ' class="queue-requests" aria-label="Print requests"' : ""}>
       ${!admin && overview ? '<div class="section-head"><h2>Recent requests</h2><a class="text-action" href="#orders">View all</a></div>' : ""}
@@ -149,21 +153,18 @@ function dashboard(s, priorities = "", shopList = "", queuePicker = "") {
     ${printQueue ? "</div>" : ""}`;
 }
 
-function serviceEntry(s) {
-  const { admin, queueReadOnly } = s.session;
+function staffServiceEntry(s) {
+  const { queueReadOnly } = s.session;
   const available = servicesAvailable(s);
   const description = available
-    ? admin ? "Review requests, send quotes and reply to customers." : "Request PVC ID, bookbinding, scanning, and more."
+    ? "Review requests, send quotes and reply to customers."
     : queueReadOnly ? "Staff assigned to this shop can view and handle its service requests."
-    : admin ? "Service requests for this shop need the latest Firestore rules. Publish the rules and reload PrintEase."
-    : "This shop’s online service requests are awaiting setup.";
+    : "Service requests for this shop need the latest Firestore rules. Publish the rules and reload PrintEase.";
   return `<section class="card service-entry">
-    <div><h2>${admin ? "Service requests" : "Other shop services"}</h2>
+    <div><h2>Service requests</h2>
       <p class="muted">${description}</p>
     </div>
-    ${available ? `<a class="button outline" href="#services">${admin ? "Open service requests" : "Browse service requests"}</a>` : ""}
-    ${available && !admin && s.settings.acceptingOrders && offeredServices(s.settings).length
-      ? '<a class="button" href="#service-new">Request a service</a>' : ""}
+    ${available ? '<a class="button outline" href="#services">Open service requests</a>' : ""}
   </section>`;
 }
 
@@ -174,13 +175,16 @@ function dashboardOverview(s, shopList) {
   const pending = s.orders.filter(order => order.status === "Pending");
   const current = ready[0] || active.find(order => order.queue) || active[0];
   const needsResponse = admin ? [] : pending.filter(order => ["quoted", "correction"].includes(order.review?.stage));
+  const serviceAction = !shopList && !admin && servicesAvailable(s) && s.settings.acceptingOrders && offeredServices(s.settings).length
+    ? `<a class="button outline" href="#service-new" aria-label="Request a service at ${e(s.settings.name)}">Request a service</a>`
+    : "";
   const stats = [
     [admin ? "To review" : "In progress", admin ? pending.length : active.length - ready.length, "layers"],
     ["Ready to collect", ready.length, "ready"],
     ["Completed", s.orders.filter(order => order.status === "Completed").length, "check"]
   ];
   return `
-    ${shopList ? "" : shopCard(s, false, !admin)}
+    ${shopList ? "" : shopCard(s, false, !admin, serviceAction)}
     ${!admin && !shopList ? queueStatusCard(s.queueStatus) : ""}
     ${!admin && current ? latestRequestCard(current) : ""}
     <section class="grid stats" aria-label="Order overview">
@@ -197,15 +201,15 @@ function dashboardOverview(s, shopList) {
 }
 
 function homePrintPanel(s) {
-  const open = (s.settings ?? defaultShop()).acceptingOrders;
+  const hasDraft = !!s.draft?.pdf;
   return `<section class="card hero">
     <span class="hero-icon">${icon("document")}</span>
     ${icon("document", "hero-watermark")}
     <h2>Send files to print</h2>
     <p>Upload a PDF, JPG, or PNG and collect it at the shop near campus.</p>
-    ${s.shopsAvailable ? `<p class="hero-shop">Pickup at <strong>${e(s.settings.name)}</strong></p>` : ""}
-    ${button(open ? s.draft?.pdf ? "Continue your draft" : "New print request" : "Online requests paused", "new-request",
-      { icon: "plus", cls: "lime", disabled: !open })}
+    ${hasDraft && s.shopsAvailable ? `<p class="hero-shop">Draft for <strong>${e(s.settings.name)}</strong></p>` : ""}
+    ${button(hasDraft ? "Continue your draft" : "New print request", hasDraft ? "continue-request" : "new-request",
+      { icon: "plus", cls: "lime" })}
   </section>`;
 }
 
@@ -256,7 +260,7 @@ function requestView(s) {
     batchRangesValid(d) && !requestOutOfStock(d, shop);
   const quoteOnly = requiresPaperQuote(o.paper) || !!d.attachments?.length;
   const priceText = d.pdf && valid && allowed ? (quoteOnly ? "Shop quote" : pesos(cost.total)) : "—";
-  return `<div class="page-title"><div><button class="text-action" data-action="back">${icon("back")} Back to orders</button><h1>${d.revision ? "Correct your request" : "New print request"}</h1>${s.shopsAvailable ? `<p class="small">Send to <strong>${e(s.settings.name)}</strong></p><button class="text-action" data-action="open-shops">Change print shop</button>` : ""}<p class="muted">${d.revision ? e(d.revision.note) : "Add your files, choose how they print, and review your request."}</p></div></div>${queueStatusCard(s.queueStatus)}${pickupWindowCard(shop)}${s.requestError ? `<div class="notice error request-error" role="alert">${icon("info")}<span>${e(s.requestError)}</span></div>` : ""}${s.draftWarning ? `<div class="notice draft-warning" role="status">${icon("info")}<span>${e(s.draftWarning)}</span></div>` : ""}<div id="request-transfer" aria-live="polite">${requestTransferView(s)}</div><div class="request-layout"><div>${printFilesPicker(s)}${printOptions(s)}${s.reviewAvailable && !d.revision ? addonPicker(d, s.busy) : ""}${d.pdf ? button("Discard this draft", "discard", { cls: "ghost", disabled: s.busy }) : ""}</div><aside class="card estimate stack" aria-label="Order estimate"><div><h2>Print summary</h2></div><div>${d.attachments?.length ? `<div class="price-line"><span>Files</span><b>${1 + d.attachments.length} selected</b></div><p class="small">Check each file’s settings before sending.</p>` : `<div class="price-line"><span>Document</span><b>${d.pdf ? `${d.pdf.pages} pages` : "Not selected"}</b></div><div class="price-line"><span>Paper</span><b id="summary-paper">${e(paperLabel(o.paper))}</b></div><div class="price-line"><span>Copies</span><b id="summary-copies">${valid ? o.copies : "\u2014"}</b></div><div class="price-line"><span>Print mode</span><b id="summary-mode">${o.color ? "Color" : "Black & white"}</b></div><div class="price-line"><span>Sides</span><b id="summary-sides">${o.duplex ? "Double-sided" : "Single-sided"}</b></div><div class="price-line"><span>Page sizing</span><b id="summary-scale">${slidesPerSide(o) > 1 ? `${slidesPerSide(o)} slides per side` : printScaleLabel(o)}</b></div>`}<hr><div class="small" id="summary-price-label">${quoteOnly ? "Pricing" : "Estimated total"}</div><div class="total" id="summary-total">${priceText}</div><small id="summary-formula">${quoteOnly ? "The shop checks your files and sends one price for approval." : d.pdf && valid ? `${printedSides(o)} printed sides \xD7 ${o.copies} copies \xD7 ${pesos(cost.rate)} per printed side<br>${cost.sheets} sheets \xB7 Payment at pickup` : "Choose a document to calculate your estimate."}</small></div><div class="notice" style="margin:0">${icon("info")}<span>${quoteOnly ? "The shop will quote the full request after reviewing your files and paper choices." :
+  return `<div class="page-title"><div><button class="text-action" data-action="back">${icon("back")} Back to orders</button><h1>${d.revision ? "Correct your request" : "New print request"}</h1>${s.shopsAvailable ? `<p class="small">Send to <strong>${e(s.settings.name)}</strong></p><button class="text-action" data-action="new-request">Change print shop</button>` : ""}<p class="muted">${d.revision ? e(d.revision.note) : "Add your files, choose how they print, and review your request."}</p></div></div>${queueStatusCard(s.queueStatus)}${pickupWindowCard(shop)}${s.requestError ? `<div class="notice error request-error" role="alert">${icon("info")}<span>${e(s.requestError)}</span></div>` : ""}${s.draftWarning ? `<div class="notice draft-warning" role="status">${icon("info")}<span>${e(s.draftWarning)}</span></div>` : ""}<div id="request-transfer" aria-live="polite">${requestTransferView(s)}</div><div class="request-layout"><div>${printFilesPicker(s)}${printOptions(s)}${s.reviewAvailable && !d.revision ? addonPicker(d, s.busy) : ""}${d.pdf ? button("Discard this draft", "discard", { cls: "ghost", disabled: s.busy }) : ""}</div><aside class="card estimate stack" aria-label="Order estimate"><div><h2>Print summary</h2></div><div>${d.attachments?.length ? `<div class="price-line"><span>Files</span><b>${1 + d.attachments.length} selected</b></div><p class="small">Check each file’s settings before sending.</p>` : `<div class="price-line"><span>Document</span><b>${d.pdf ? `${d.pdf.pages} pages` : "Not selected"}</b></div><div class="price-line"><span>Paper</span><b id="summary-paper">${e(paperLabel(o.paper))}</b></div><div class="price-line"><span>Copies</span><b id="summary-copies">${valid ? o.copies : "\u2014"}</b></div><div class="price-line"><span>Print mode</span><b id="summary-mode">${o.color ? "Color" : "Black & white"}</b></div><div class="price-line"><span>Sides</span><b id="summary-sides">${o.duplex ? "Double-sided" : "Single-sided"}</b></div><div class="price-line"><span>Page sizing</span><b id="summary-scale">${slidesPerSide(o) > 1 ? `${slidesPerSide(o)} slides per side` : printScaleLabel(o)}</b></div>`}<hr><div class="small" id="summary-price-label">${quoteOnly ? "Pricing" : "Estimated total"}</div><div class="total" id="summary-total">${priceText}</div><small id="summary-formula">${quoteOnly ? "The shop checks your files and sends one price for approval." : d.pdf && valid ? `${printedSides(o)} printed sides \xD7 ${o.copies} copies \xD7 ${pesos(cost.rate)} per printed side<br>${cost.sheets} sheets \xB7 Payment at pickup` : "Choose a document to calculate your estimate."}</small></div><div class="notice" style="margin:0">${icon("info")}<span>${quoteOnly ? "The shop will quote the full request after reviewing your files and paper choices." :
     (shop.ratesConfirmed ? "Shop-confirmed rates." : "Sample estimate. The shop confirms the final price.") + " Duplex uses fewer sheets. The per-side charge stays the same."}</span></div>${!shop.acceptingOrders || s.settingsError ? `<div class="notice error">${icon("info")}<span>${e(s.settingsError || "The shop has paused new requests. Your draft is saved.")}</span></div>` : ""}<div class="desktop-submit">${button(submitLabel, "review", { cls: "full", icon: "right", disabled: !d.pdf || !valid || !allowed || s.busy })}</div></aside></div><div class="mobile-submit"><div class="row"><div style="min-width:94px"><div class="small">${quoteOnly ? "Pricing" : "Estimated total"}</div><strong id="mobile-total">${priceText}</strong></div>${button(submitLabel, "review", { icon: "right", disabled: !d.pdf || !valid || !allowed || s.busy })}</div></div>`;
 }
 function printFilesPicker(s) {
@@ -306,7 +310,7 @@ function printOptions(s) {
 
 const firstFileFields = {
   ranges: "page-ranges", paper: "paper-size", paperWidth: "paper-width", paperHeight: "paper-height",
-  copies: "copies", actualSize: "scale", slidesPerSide: "slides-per-side", color: "color", duplex: "duplex"
+  copies: "copies", actualSize: "scale", slidesPerSide: "slides-per-side", duplex: "duplex"
 };
 
 function printOptionsCard(s, item, index, count) {
@@ -335,7 +339,6 @@ function printOptionsCard(s, item, index, count) {
       value="${e(item.rawCopies ?? options.copies)}" aria-describedby="${id("copies")}-help" aria-invalid="${!valid}">
       <small id="${id("copies")}-help" data-copy-help class="${valid ? "" : "danger-text"}">${valid ? "Choose 1–100 copies." : "Enter a whole number from 1 to 100."}</small></label>
     <hr>
-    <label class="switch-row"><span>Print in color<small>Off for black & white</small></span><input ${field("color")} type="checkbox" ${options.color ? "checked" : ""}></label>
     <label class="switch-row"><span>Double-sided<small>Use both sides to save paper</small></span><input ${field("duplex")} type="checkbox" ${options.duplex ? "checked" : ""}></label>
   </div>`;
 }

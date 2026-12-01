@@ -97,9 +97,11 @@ app/                         Kotlin Android application
     PrintRequestScreen.kt    File selection and print options
     PrintOrderScreen.kt      Order details and print checklist
     PdfPreview.kt            Scrollable PDF preview
-    ServiceScreens.kt        Service requests, quotes and messages
+    services/                Service request screens, quotes and message threads
+    shop/                    Shop card, settings screen and pickup alerts controls
+    draft/                   Local print draft and attachment persistence
     SharedUi.kt              Reusable Compose components
-    PrintViewModel.kt        Session-aware state, drafts and actions
+    PrintViewModel.kt        Session-aware UI state and workflow actions
     ShopRepository.kt        Shared repository contract
     DemoRepository.kt        Local demo data and persistence
     FirebaseRepository.kt    Live accounts, orders and hosted file transfer

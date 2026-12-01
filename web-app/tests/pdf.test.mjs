@@ -1,10 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectPdf} from '../src/pdf.mjs';
+import {inspectPdf, renderPrintPage} from '../src/pdf.mjs';
 import {samplePDF} from '../src/demo.mjs';
 test('the real PDF selection path reads page count and hash even when iPhone supplies no MIME type',async()=>{
  const file=new Blob([samplePDF(3)]);file.name='Three pages.pdf';const metadata=await inspectPdf(file);
  assert.equal(metadata.pages,3);assert.equal(metadata.name,file.name);assert.match(metadata.sha256,/^[a-f0-9]{64}$/);assert.equal(metadata.bytes,file.size);
+});
+test('print layout leaves the paper clip active and starts the PDF with an empty canvas path', async () => {
+ const path = [];
+ let clipped = false;
+ const context = {
+  fillRect() {}, save() {}, restore() {},
+  beginPath() { path.length = 0; },
+  rect(...bounds) { path.push(bounds); },
+  clip() { assert.equal(path.length, 1); clipped = true; },
+ };
+ const page = {
+  getViewport: ({scale}) => ({width:595 * scale, height:842 * scale}),
+  render({canvasContext}) {
+   // A PDF can immediately start an even-odd clip without clearing the path.
+   assert.equal(canvasContext, context);
+   assert.equal(clipped, true);
+   assert.deepEqual(path, []);
+   return {promise:Promise.resolve()};
+  }
+ };
+ const pdf = {getPage:async () => page};
+ const canvas = {getContext:() => context};
+ await renderPrintPage(pdf, 1, canvas, {paper:'A4', actualSize:false}, {showMargins:false});
 });
 test('handouts arrange selected slides in order and produce stable PDF bytes', async () => {
  const {prepareHandout} = await import('../src/handout-pdf.mjs');

@@ -14,6 +14,10 @@ const isIdService = service => service === "pvc-id" || service === "rush-id";
 export const servicesAvailable = state =>
   !state.session?.queueReadOnly && (!state.shopId || !!state.scopedServicesAvailable);
 
+export function serviceRequestsLink(state) {
+  return servicesAvailable(state) ? '<a class="text-action" href="#services">Service requests</a>' : "";
+}
+
 export function serviceFields(input) {
   const { service, quantity, details, size, sides } = input;
   if (!names.has(service)) throw new Error("Choose a shop service.");
@@ -582,7 +586,7 @@ function thread(s, desk, title) {
 export function serviceView(s, desk, pickup = "") {
   const title = s.route === "service-new" ? "Request a service" : s.route === "order-messages" ? "Order messages" : "Service requests";
   const back = s.route === "order-messages" ? "#detail/" + url(s.selected)
-    : s.route === "services" ? s.session.admin ? "#orders" : "#home" : "#services";
+    : s.route === "services" ? "#orders" : "#services";
   const head = `<div class="page-title"><div><a class="text-action" href="${back}">Back</a>
     <div class="eyebrow">${e(s.settings.name)}</div><h1>${title}</h1></div>
     ${s.route === "services" && !s.session.admin ? '<a class="button" href="#service-new">Request a service</a>' : ""}</div>`;
