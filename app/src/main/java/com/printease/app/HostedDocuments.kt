@@ -14,9 +14,9 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 object HostedDocuments {
-    private const val ORIGIN = "https://printease-campus.consideratefennel8.chatgpt.site"
+    internal const val ORIGIN = "https://printease-campus.consideratefennel8.chatgpt.site"
 
-    private suspend fun identity(): Pair<String, String> {
+    internal suspend fun identity(): Pair<String, String> {
         val auth = FirebaseAuth.getInstance()
         val user = auth.currentUser ?: error("Sign in before sending your PDF.")
         val token =
@@ -57,6 +57,7 @@ object HostedDocuments {
         progress: (Float) -> Unit,
         ownerId: String,
         orderId: String? = null,
+        shopId: String = NANO_SHOP,
     ): String =
         withContext(Dispatchers.IO) {
             require(Regex("[a-f0-9]{64}").matches(pdf.sha256)) {
@@ -70,8 +71,9 @@ object HostedDocuments {
             check(uid == ownerId) { "Your account changed. Sign in again before sending." }
             if (orderId != null) require(Regex("[A-Za-z0-9_-]{1,128}").matches(orderId))
             val path = orderId?.let { "$it/${pdf.sha256}" } ?: pdf.sha256
-            val expected = "hosted/$uid/$path.pdf"
-            val prior = connection("/api/uploads/$path", token, "HEAD")
+            require(shopId == NANO_SHOP || orderId != null)
+            val expected = hostedKey(shopId, uid, path)
+            val prior = connection("${shopApi(shopId)}/uploads/$path", token, "HEAD")
             val uploaded =
                 try {
                     prior.readTimeout = 8000
@@ -87,7 +89,7 @@ object HostedDocuments {
                 progress(.97f)
                 return@withContext expected
             }
-            val request = connection("/api/uploads/$path", token, "PUT")
+            val request = connection("${shopApi(shopId)}/uploads/$path", token, "PUT")
             try {
                 request.doOutput = true
                 request.setFixedLengthStreamingMode(source.length())
@@ -164,12 +166,20 @@ object HostedDocuments {
     suspend fun download(order: PrintOrder, target: File, index: Int = 0): File {
         require(Regex("[A-Za-z0-9_-]{1,128}").matches(order.id))
         val query = if (index == 0) "" else "?file=$index"
-        return download("/api/documents/${order.id}$query", target)
+        return download("${shopApi(order.shopId)}/documents/${order.id}$query", target)
     }
 
-    suspend fun downloadService(id: String, target: File, back: Boolean = false): File {
+    suspend fun downloadService(
+        id: String,
+        target: File,
+        back: Boolean = false,
+        shopId: String = NANO_SHOP,
+    ): File {
         require(Regex("service-[a-f0-9-]{36}").matches(id))
-        return download("/api/service-documents/$id" + if (back) "?side=back" else "", target)
+        return download(
+            "${shopApi(shopId)}/service-documents/$id" + if (back) "?side=back" else "",
+            target,
+        )
     }
 
     private suspend fun download(path: String, target: File): File =

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.printease.app.shop.ShopCard
+import com.printease.app.shop.ShopMedia
 
 @Composable
 fun Dashboard(
@@ -30,31 +31,40 @@ fun Dashboard(
     demo: Boolean,
     overview: Boolean,
     onNew: () -> Unit,
-    onOrder: (String) -> Unit,
+    onOrder: (PrintOrder) -> Unit,
     submittedId: String? = null,
     hasDraft: Boolean = false,
     onServices: (() -> Unit)? = null,
     onHistory: (() -> Unit)? = null,
+    onChooseShop: (() -> Unit)? = null,
+    onShopServices: (String) -> Unit = {},
+    customerOrders: List<PrintOrder>? = null,
+    shopMedia: Map<String, ShopMedia> = emptyMap(),
     inbox: @Composable () -> Unit = {},
 ) {
     val session = state.session ?: return
     var filter by rememberSaveable { mutableStateOf("All") }
     var search by rememberSaveable { mutableStateOf("") }
+    var filterShop by rememberSaveable(session.uid) { mutableStateOf("") }
+    var showShops by remember { mutableStateOf(false) }
+    val shopNames = state.shops.associate { it.id to it.settings.name }
     val source =
         if (session.admin) sortedQueue(state.orders.filter { it.status.active })
-        else state.orders.sortedByDescending { it.createdAt }
+        else (customerOrders ?: state.orders).sortedByDescending { it.createdAt }
     val filtered =
         source.filter { o ->
-            (when (filter) {
-                "Active" -> o.status.active
-                "Ready" -> o.status == OrderStatus.Ready
-                "History" -> !o.status.active
-                "Pending" -> o.status == OrderStatus.Pending
-                else -> true
-            }) &&
+            (filterShop.isEmpty() || o.shopId == filterShop) &&
+                (when (filter) {
+                    "Active" -> o.status.active
+                    "Ready" -> o.status == OrderStatus.Ready
+                    "History" -> !o.status.active
+                    "Pending" -> o.status == OrderStatus.Pending
+                    else -> true
+                }) &&
                 (search.isBlank() ||
                     o.fileName.contains(search, true) ||
                     o.studentName.contains(search, true) ||
+                    shopNames[o.shopId]?.contains(search, true) == true ||
                     o.queue?.toString() == search.trim())
         }
     LazyColumn(
@@ -70,8 +80,11 @@ fun Dashboard(
                     Text(
                         "Follow this request in Orders. The shop assigns a queue number after review."
                     )
-                    if (state.orders.any { it.id == submittedId })
-                        PressTextButton({ onOrder(submittedId) }) { Text("View request") }
+                    state.orders
+                        .find { it.id == submittedId }
+                        ?.let { submitted ->
+                            PressTextButton({ onOrder(submitted) }) { Text("View request") }
+                        }
                 }
             }
         item {
@@ -92,6 +105,42 @@ fun Dashboard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
             }
+        }
+        onChooseShop?.let { choose ->
+            if (!overview)
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box {
+                            PressOutlinedButton(
+                                { showShops = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(shopNames[filterShop] ?: "All print shops")
+                                Icon(Icons.Default.ExpandMore, null)
+                            }
+                            DropdownMenu(
+                                expanded = showShops,
+                                onDismissRequest = { showShops = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("All print shops") },
+                                    onClick = {
+                                        filterShop = ""
+                                        showShops = false
+                                    },
+                                )
+                                for (shop in state.shops) DropdownMenuItem(
+                                    text = { Text(shop.settings.name) },
+                                    onClick = {
+                                        filterShop = shop.id
+                                        showShops = false
+                                    },
+                                )
+                            }
+                        }
+                        PressTextButton(choose) { Text("Switch shop for services and history") }
+                    }
+                }
         }
         if (overview) {
             if (!session.admin)
@@ -137,13 +186,16 @@ fun Dashboard(
                             PrimaryButton(
                                 text =
                                     when {
-                                        !state.settings.acceptingOrders -> "Requests paused"
+                                        onChooseShop == null && !state.settings.acceptingOrders ->
+                                            "Requests paused"
                                         hasDraft -> "Continue your draft"
                                         else -> "New print request"
                                     },
                                 onClick = onNew,
                                 enabled =
-                                    state.settings.acceptingOrders && state.settingsError == null,
+                                    onChooseShop != null ||
+                                        state.settings.acceptingOrders &&
+                                            state.settingsError == null,
                                 icon = Icons.Default.Add,
                                 colors =
                                     ButtonDefaults.buttonColors(
@@ -156,8 +208,26 @@ fun Dashboard(
                         }
                     }
                 }
-            item {
-                ShopCard(state.settings, Modifier.fillMaxWidth(), stackActions = !session.admin)
+            if (onChooseShop == null)
+                item {
+                    ShopCard(
+                        state.settings,
+                        Modifier.fillMaxWidth(),
+                        stackActions = !session.admin,
+                        media = shopMedia[session.shopId],
+                    )
+                }
+            else {
+                item { Text("Print shops", style = MaterialTheme.typography.titleLarge) }
+                items(state.shops.filterNot { it.archived }, key = { it.id }) { shop ->
+                    ShopCard(
+                        shop.settings,
+                        Modifier.fillMaxWidth(),
+                        stackActions = true,
+                        onRequestService = { onShopServices(shop.id) },
+                        media = shopMedia[shop.id],
+                    )
+                }
             }
             if (!session.admin)
                 state.queueStatus?.let { status -> item { QueueStatusCard(status) } }
@@ -176,7 +246,7 @@ fun Dashboard(
                             )
                             needsResponse.take(4).forEach { order ->
                                 PressOutlinedButton(
-                                    { onOrder(order.id) },
+                                    { onOrder(order) },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Column {
@@ -199,7 +269,7 @@ fun Dashboard(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     StatCard(
                         if (session.admin) "To review" else "In progress",
-                        state.orders.count {
+                        source.count {
                             if (session.admin) it.status == OrderStatus.Pending
                             else it.status.active && it.status != OrderStatus.Ready
                         },
@@ -208,7 +278,7 @@ fun Dashboard(
                     )
                     StatCard(
                         "Ready to collect",
-                        state.orders.count { it.status == OrderStatus.Ready },
+                        source.count { it.status == OrderStatus.Ready },
                         Icons.Default.TaskAlt,
                         Modifier.weight(1f),
                     )
@@ -217,29 +287,36 @@ fun Dashboard(
         }
         if (!overview || session.admin)
             onHistory?.let { open ->
-                item { PressOutlinedButton(onClick = open) { Text(if (session.admin) "History" else "Find older orders") } }
-            }
-        item { inbox() }
-        onServices?.let { open ->
-            item {
-                Panel(Modifier.fillMaxWidth()) {
-                    Text(
-                        if (session.admin) "Service requests" else "Other shop services",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        if (session.admin) "Review requests, send quotes, and reply to customers."
-                        else "Request PVC ID, bookbinding, scanning, and more."
-                    )
-                    PressOutlinedButton(onClick = open, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            if (session.admin) "Open service requests"
-                            else "Browse services and requests"
-                        )
+                item {
+                    PressOutlinedButton(onClick = open) {
+                        Text(if (session.admin) "History" else "Find older orders")
                     }
                 }
             }
-        }
+        item { inbox() }
+        onServices
+            ?.takeIf { session.admin || !overview || demo }
+            ?.let { open ->
+                item {
+                    Panel(Modifier.fillMaxWidth()) {
+                        Text(
+                            if (session.admin) "Service requests" else "Other shop services",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            if (session.admin)
+                                "Review requests, send quotes, and reply to customers."
+                            else "Request PVC ID, bookbinding, scanning, and more."
+                        )
+                        PressOutlinedButton(onClick = open, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                if (session.admin) "Open service requests"
+                                else "Browse services and requests"
+                            )
+                        }
+                    }
+                }
+            }
         if (state.cached || state.syncError != null || state.settingsError != null)
             item {
                 Surface(
@@ -314,8 +391,7 @@ fun Dashboard(
         if (filtered.isEmpty())
             item {
                 EmptyPanel(
-                    if (source.isEmpty()) "Your queue starts here."
-                    else "No matching requests",
+                    if (source.isEmpty()) "Your queue starts here." else "No matching requests",
                     if (session.admin && source.isEmpty()) "New requests will appear here."
                     else if (source.isEmpty())
                         "Submit your first PDF and its progress will appear here."
@@ -340,13 +416,18 @@ fun Dashboard(
                         }
                     }
                     items(orders, key = { it.id }) { order ->
-                        OrderCard(order, true, { onOrder(order.id) })
+                        OrderCard(order, true, { onOrder(order) })
                     }
                 }
             }
         } else {
-            items(filtered, key = { it.id }) { order ->
-                OrderCard(order, session.admin, { onOrder(order.id) })
+            items(filtered, key = { "${it.shopId}/${it.id}" }) { order ->
+                OrderCard(
+                    order,
+                    session.admin,
+                    { onOrder(order) },
+                    shopName = shopNames[order.shopId],
+                )
             }
         }
         item {
@@ -382,7 +463,7 @@ fun StatCard(title: String, count: Int, icon: ImageVector, modifier: Modifier) {
 }
 
 @Composable
-fun OrderCard(order: PrintOrder, admin: Boolean, onClick: () -> Unit) {
+fun OrderCard(order: PrintOrder, admin: Boolean, onClick: () -> Unit, shopName: String? = null) {
     Surface(
         onClick,
         shape = RoundedCornerShape(20.dp),
@@ -405,6 +486,13 @@ fun OrderCard(order: PrintOrder, admin: Boolean, onClick: () -> Unit) {
                     )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (!admin && shopName != null)
+                        Text(
+                            shopName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+
                     Text(
                         order.fileName,
                         maxLines = 2,

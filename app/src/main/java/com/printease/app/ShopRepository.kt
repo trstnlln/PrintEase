@@ -21,12 +21,17 @@ interface ShopRepository {
 
     suspend fun refresh() {}
 
+    fun selectShop(id: String) {
+        check(id == NANO_SHOP) { "Choose an available print shop." }
+    }
+
     suspend fun submit(
         id: String,
         pdf: PdfFile,
         options: PrintOptions,
         addons: List<String>? = null,
         attachments: List<AttachmentDraft> = emptyList(),
+        otherAddon: String? = null,
         progress: (Float) -> Unit,
     )
 

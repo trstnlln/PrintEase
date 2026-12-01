@@ -1,17 +1,21 @@
 package com.printease.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.printease.app.shop.PickupAlertsCard
 import com.printease.app.shop.ShopCard
+import com.printease.app.shop.ShopMedia
 
 @Composable
 fun AccountContent(
@@ -22,7 +26,10 @@ fun AccountContent(
     onSignOut: () -> Unit,
     settings: ShopSettings = ShopSettings(),
     onSettings: () -> Unit = {},
+    shopMedia: ShopMedia? = null,
 ) {
+    val context = LocalContext.current
+    var showId by remember(session.uid) { mutableStateOf(false) }
     Column(
         Modifier.widthIn(max = 700.dp)
             .fillMaxHeight()
@@ -42,7 +49,31 @@ fun AccountContent(
                     fontWeight = FontWeight.SemiBold,
                 )
         }
-        ShopCard(settings, Modifier.fillMaxWidth(), if (session.admin) onSettings else null)
+        if (!demo) {
+            Panel(Modifier.fillMaxWidth()) {
+                PressTextButton({ showId = !showId }) {
+                    Text(if (showId) "Hide PrintEase Account ID" else "PrintEase Account ID")
+                }
+                if (showId) {
+                    Text(session.uid, style = MaterialTheme.typography.bodySmall)
+                    PressOutlinedButton({
+                        context
+                            .getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(
+                                ClipData.newPlainText("PrintEase Account ID", session.uid)
+                            )
+                    }) {
+                        Text("Copy Account ID")
+                    }
+                }
+            }
+        }
+        ShopCard(
+            settings,
+            Modifier.fillMaxWidth(),
+            if (session.admin) onSettings else null,
+            media = shopMedia,
+        )
         Panel(Modifier.fillMaxWidth()) {
             Text(
                 if (settings.ratesConfirmed) "Shop-confirmed rates" else "Print estimates",

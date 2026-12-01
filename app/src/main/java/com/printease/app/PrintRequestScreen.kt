@@ -39,6 +39,8 @@ fun RequestContent(
     requestedAddons: List<String> = emptyList(),
     revisionNote: String? = null,
     onAddon: (String) -> Unit = {},
+    otherAddon: String = "",
+    onOtherAddon: (String) -> Unit = {},
     attachments: List<AttachmentDraft> = emptyList(),
     onPickFiles: (List<android.net.Uri>) -> Unit = {},
     onAddFiles: (List<android.net.Uri>) -> Unit = {},
@@ -284,6 +286,15 @@ fun RequestContent(
                             onAddon(addon.key)
                         }
                     }
+                    OutlinedTextField(
+                        value = otherAddon,
+                        onValueChange = onOtherAddon,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Other add-ons") },
+                        placeholder = { Text("Describe what you need") },
+                        enabled = !busy,
+                        maxLines = 4,
+                    )
                 }
             }
             if (pdf != null)
@@ -371,6 +382,7 @@ fun RequestContent(
                                 .joinToString(", ") { it.label }
                         Text("Requested add-ons · $labels")
                     }
+                    if (otherAddon.isNotBlank()) Text("Other add-ons · ${otherAddon.trim()}")
                     Text(
                         "Pickup at ${settings.name}. The shop will review your request and assign a queue number. Pay when you collect."
                     )

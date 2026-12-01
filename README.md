@@ -19,13 +19,13 @@ The [PrintEase logo](docs/branding/printease-logo.png) is included as a transpar
 
 ## Use on Android or iPhone
 
-Open **[PrintEase Web](https://printease-ce44e.web.app)** in Chrome on Android or Safari on iPhone. Tap **Install on your phone** for Home screen instructions. Sign in to see your live orders. The website and the native Android app share live accounts and Nano Print orders when both connect to the same Firebase project. Use the web app for Gigaprint and other added shops. Each demo keeps its own local orders.
+Open **[PrintEase Web](https://printease-ce44e.web.app)** in Chrome on Android or Safari on iPhone. Tap **Install on your phone** for Home screen instructions. Sign in to see your live orders. The website and native Android app share live accounts, orders, and service requests through Firebase. In the Android app, choose Nano Print Alangilan, Gigaprint Alangilan Batangas, or another available shop before submitting a print request. Each demo keeps its own local orders.
 
 For the presentation, see the [Android phone and shop PC rehearsal](docs/VERIFICATION.md#december-2-presentation). For Firebase authorized domains and private file storage, see [Web setup and checks](web-app/README.md).
 
 ## Download the Android APK
 
-Download the [PrintEase 2.3.1 APK](https://raw.githubusercontent.com/trstnlln/PrintEase/main/downloads/PrintEase-2.3.1.apk). Find compatibility and signing details in [GitHub Releases](https://github.com/trstnlln/PrintEase/releases). It is a debug-signed build for testing with the project's Firebase account. Google sign-in requires the APK signing fingerprint to be registered for the Android app in Firebase. Follow the [Google sign-in setup](docs/GOOGLE_SIGN_IN.md) to register it.
+Download the [PrintEase 2.4.0 APK](https://raw.githubusercontent.com/trstnlln/PrintEase/v2.4.0/downloads/PrintEase-2.4.0.apk). Find compatibility and signing details in [GitHub Releases](https://github.com/trstnlln/PrintEase/releases). It is a debug-signed build for testing with the project's Firebase account. Google sign-in requires the APK signing fingerprint to be registered for the Android app in Firebase. Follow the [Google sign-in setup](docs/GOOGLE_SIGN_IN.md) to register it.
 
 ## Open and run
 

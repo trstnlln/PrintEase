@@ -30,19 +30,180 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
     private var queueListener: ListenerRegistration? = null
     private var queueSourceListener: ListenerRegistration? = null
     private var generation = 0L
+    private var shopGeneration = 0L
+    private var directoryListener: ListenerRegistration? = null
+    private var nanoProfileListener: ListenerRegistration? = null
+    private var staffListener: ListenerRegistration? = null
+    private val preferences =
+        context.getSharedPreferences("selected-print-shop", Context.MODE_PRIVATE)
+
+    private fun stopShopListeners() {
+        shopGeneration++
+        settingsListener?.remove()
+        queueListener?.remove()
+        queueSourceListener?.remove()
+        listener?.remove()
+        settingsListener = null
+        queueListener = null
+        queueSourceListener = null
+        listener = null
+    }
+
+    private fun bindDirectory(currentGeneration: Long) {
+        var nano = PrintShop(NANO_SHOP, ShopSettings())
+        var additional = emptyList<PrintShop>()
+        mutable.value = mutable.value.copy(directoryLoading = true)
+        nanoProfileListener =
+            db.shopProfile(NANO_SHOP).addSnapshotListener { snapshot, error ->
+                if (error == null && snapshot != null && generation == currentGeneration) {
+                    runCatching { ShopSettings.fromMap(snapshot.data) }
+                        .onSuccess {
+                            nano = PrintShop(NANO_SHOP, it, snapshot.getBoolean("archived") == true)
+                            mutable.value = mutable.value.copy(shops = listOf(nano) + additional)
+                        }
+                }
+            }
+        directoryListener =
+            db.collection("shops").orderBy("name").addSnapshotListener(MetadataChanges.INCLUDE) {
+                snapshot,
+                error ->
+                if (generation != currentGeneration) return@addSnapshotListener
+                if (error != null) {
+                    mutable.value =
+                        mutable.value.copy(
+                            directoryLoading = false,
+                            directoryError =
+                                "Could not refresh printing shops. Check your connection.",
+                        )
+                } else if (snapshot != null) {
+                    additional =
+                        snapshot.documents
+                            .filter { it.id != NANO_SHOP && validShopId(it.id) }
+                            .mapNotNull { doc ->
+                                runCatching {
+                                        PrintShop(
+                                            doc.id,
+                                            ShopSettings.fromMap(doc.data),
+                                            doc.getBoolean("archived") == true,
+                                        )
+                                    }
+                                    .getOrNull()
+                            }
+                    mutable.value =
+                        mutable.value.copy(
+                            shops = listOf(nano) + additional,
+                            directoryLoading =
+                                snapshot.metadata.isFromCache && additional.isEmpty(),
+                            directoryError = null,
+                        )
+                }
+            }
+    }
+
+    override fun selectShop(id: String) {
+        val before = mutable.value
+        val session = requireNotNull(before.session)
+        check(!session.admin || session.manageShops)
+        val selected =
+            before.shops.firstOrNull { it.id == id } ?: error("This printing shop is unavailable.")
+        if (session.shopId == id) return
+        val next = session.copy(shopId = id)
+        if (!session.admin) preferences.edit().putString(session.uid, id).apply()
+        mutable.value =
+            before.copy(
+                session = next,
+                orders = emptyList(),
+                settings = selected.settings,
+                queueStatus = null,
+                syncError = null,
+                cached = false,
+                settingsError = null,
+                shopArchived = selected.archived,
+                shopLoading = true,
+            )
+        bindShop(next)
+    }
+
+    private fun bindShop(session: Session) {
+        stopShopListeners()
+        val binding = shopGeneration
+        val id = session.shopId
+        mutable.value = mutable.value.copy(shopLoading = true)
+        settingsListener =
+            db.shopProfile(id).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                if (shopGeneration != binding) return@addSnapshotListener
+                val invalid = "Shop details could not sync. Refresh before submitting a request."
+                if (error != null || snapshot == null || id != NANO_SHOP && !snapshot.exists()) {
+                    mutable.value = mutable.value.copy(settingsError = invalid, shopLoading = false)
+                } else {
+                    runCatching { ShopSettings.fromMap(snapshot.data) }
+                        .onSuccess {
+                            mutable.value =
+                                mutable.value.copy(
+                                    settings = it,
+                                    settingsError = null,
+                                    settingsCached = snapshot.metadata.isFromCache,
+                                    shopLoading = false,
+                                    shopArchived = snapshot.getBoolean("archived") == true,
+                                )
+                        }
+                        .onFailure {
+                            mutable.value =
+                                mutable.value.copy(settingsError = invalid, shopLoading = false)
+                        }
+                }
+            }
+        if (session.manageShops) return
+        scope.launch { bindQueue(binding, session.admin, id) }
+        val orders = db.shopCollection(id, "orders")
+        val query =
+            (if (session.admin) orders else orders.whereEqualTo("ownerId", session.uid))
+                .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .limit(500)
+        listener =
+            query.addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                if (binding != shopGeneration) return@addSnapshotListener
+                if (error != null) {
+                    mutable.value =
+                        mutable.value.copy(
+                            syncError =
+                                "Orders could not sync. Check your connection and permissions."
+                        )
+                } else if (snapshot != null) {
+                    val parsed =
+                        snapshot.documents.mapNotNull { doc ->
+                            runCatching { PrintOrder.fromMap(doc.id, doc.data.orEmpty(), id) }
+                                .getOrNull()
+                        }
+                    mutable.value =
+                        mutable.value.copy(
+                            orders = parsed,
+                            cached = snapshot.metadata.isFromCache,
+                            syncError =
+                                when {
+                                    parsed.size != snapshot.size() ->
+                                        "Some saved orders could not be read."
+                                    snapshot.size() >= 500 ->
+                                        "Showing the latest 500 orders. Use History to find older orders."
+                                    else -> null
+                                },
+                        )
+                }
+            }
+    }
+
     private val authListener =
         FirebaseAuth.AuthStateListener { firebaseAuth ->
             val previous = mutable.value
             val currentGeneration = ++generation
             sessionJob?.cancel()
-            settingsListener?.remove()
-            settingsListener = null
-            queueListener?.remove()
-            queueSourceListener?.remove()
-            queueListener = null
-            queueSourceListener = null
-            listener?.remove()
-            listener = null
+            stopShopListeners()
+            directoryListener?.remove()
+            directoryListener = null
+            nanoProfileListener?.remove()
+            nanoProfileListener = null
+            staffListener?.remove()
+            staffListener = null
             val user = firebaseAuth.currentUser
             if (user == null) mutable.value = ShopState()
             else
@@ -64,43 +225,36 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                                     }
                                     .getOrDefault(false)
                             val manageShops = token.claims["admin"] == true || consoleAdmin
-                            val nanoStaff =
-                                !manageShops &&
-                                    try {
-                                        withTimeout(6000) {
-                                            val assignment =
-                                                db.collection("shopStaff")
-                                                    .document(user.uid)
-                                                    .get(Source.SERVER)
-                                                    .await()
-                                            if (assignment.getString("shopId") != "nano") false
-                                            else {
-                                                db.collection("capabilities")
-                                                    .document("nano-staff-v1")
-                                                    .get(Source.SERVER)
-                                                    .await()
-                                                db.collection("shops")
-                                                    .document("nano")
-                                                    .get(Source.SERVER)
-                                                    .await()
-                                                    .exists()
-                                            }
-                                        }
-                                    } catch (_: FirebaseFirestoreException) {
-                                        false
-                                    } catch (_: TimeoutCancellationException) {
-                                        false
-                                    }
+                            val assignment =
+                                withTimeout(10000) {
+                                    db.collection("shopStaff")
+                                        .document(user.uid)
+                                        .get(Source.SERVER)
+                                        .await()
+                                }
+                            val staffShop =
+                                assignment.getString("shopId")?.takeIf {
+                                    !manageShops && validShopId(it)
+                                }
+                            val selected =
+                                preferences.getString(user.uid, NANO_SHOP)?.takeIf(::validShopId)
+                                    ?: NANO_SHOP
                             val session =
                                 Session(
                                     user.uid,
                                     user.displayName?.takeIf { it.isNotBlank() }
                                         ?: user.email.orEmpty().substringBefore('@'),
                                     user.email.orEmpty(),
-                                    manageShops || nanoStaff,
+                                    manageShops || staffShop != null,
                                     user.photoUrl?.toString(),
                                     user.providerData.any { it.providerId == "google.com" },
                                     manageShops,
+                                    staffShop
+                                        ?: if (manageShops) {
+                                            previous.session
+                                                ?.takeIf { it.uid == user.uid && it.manageShops }
+                                                ?.shopId ?: NANO_SHOP
+                                        } else selected,
                                 )
                             if (
                                 generation != currentGeneration || auth.currentUser?.uid != user.uid
@@ -110,7 +264,8 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                                 if (
                                     previous.session?.uid == session.uid &&
                                         previous.session.admin == session.admin &&
-                                        previous.session.manageShops == session.manageShops
+                                        previous.session.manageShops == session.manageShops &&
+                                        previous.session.shopId == session.shopId
                                 )
                                     previous.copy(session = session, connecting = false)
                                 else ShopState(session = session)
@@ -179,98 +334,22 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                                     mutable.value =
                                         mutable.value.copy(printToolsAvailable = available)
                             }
-                            if (!manageShops) scope.launch { bindQueue(currentGeneration, session.admin) }
-                            if (PickupAlerts.enabled(context))
-                                scope.launch { runCatching { PickupAlerts.register(context) } }
-                            settingsListener =
-                                db.collection("shopSettings")
-                                    .document("current")
-                                    .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error
-                                        ->
-                                        if (
+                            bindShop(session)
+                            if (staffShop == null) bindDirectory(currentGeneration)
+                            staffListener =
+                                assignment.reference.addSnapshotListener { snapshot, error ->
+                                    if (
+                                        error == null &&
+                                            snapshot != null &&
+                                            !snapshot.metadata.isFromCache &&
                                             generation == currentGeneration &&
-                                                auth.currentUser?.uid == user.uid
-                                        ) {
-                                            if (error != null)
-                                                mutable.value =
-                                                    mutable.value.copy(
-                                                        settingsError =
-                                                            "Shop details could not sync. Refresh before submitting a request."
-                                                    )
-                                            else if (snapshot != null) {
-                                                runCatching { ShopSettings.fromMap(snapshot.data) }
-                                                    .onSuccess {
-                                                        mutable.value =
-                                                            mutable.value.copy(
-                                                                settings = it,
-                                                                settingsError = null,
-                                                                settingsCached =
-                                                                    snapshot.metadata.isFromCache,
-                                                            )
-                                                    }
-                                                    .onFailure {
-                                                        mutable.value =
-                                                            mutable.value.copy(
-                                                                settingsError =
-                                                                    "Shop details need attention. Contact the administrator."
-                                                            )
-                                                    }
-                                            }
-                                        }
-                                    }
-                            if (manageShops) return@launch
-                            var query =
-                                db.collection("orders")
-                                    .orderBy(
-                                        "createdAt",
-                                        com.google.firebase.firestore.Query.Direction.DESCENDING,
+                                            snapshot.getString("shopId") !=
+                                                assignment.getString("shopId")
                                     )
-                                    .limit(500)
-                            if (!session.admin)
-                                query =
-                                    db.collection("orders")
-                                        .whereEqualTo("ownerId", user.uid)
-                                        .orderBy(
-                                            "createdAt",
-                                            com.google.firebase.firestore.Query.Direction.DESCENDING,
-                                        )
-                                        .limit(500)
-                            listener =
-                                query.addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error
-                                    ->
-                                    if (generation != currentGeneration) return@addSnapshotListener
-                                    if (error != null)
-                                        mutable.value =
-                                            mutable.value.copy(
-                                                syncError =
-                                                    "Orders could not sync. Check your connection and permissions."
-                                            )
-                                    else if (snapshot != null) {
-                                        val orders =
-                                            snapshot.documents.mapNotNull { doc ->
-                                                runCatching {
-                                                        PrintOrder.fromMap(
-                                                            doc.id,
-                                                            doc.data.orEmpty(),
-                                                        )
-                                                    }
-                                                    .getOrNull()
-                                            }
-                                        mutable.value =
-                                            mutable.value.copy(
-                                                orders = orders.sortedByDescending { it.createdAt },
-                                                cached = snapshot.metadata.isFromCache,
-                                                syncError =
-                                                    when {
-                                                        orders.size != snapshot.size() ->
-                                                            "Some orders need attention: their saved details could not be read."
-                                                        snapshot.size() >= 500 ->
-                                                            "Showing up to 500 orders. Archive old orders before extended use."
-                                                        else -> null
-                                                    },
-                                            )
-                                    }
+                                        scope.launch { refresh() }
                                 }
+                            if (!session.admin && PickupAlerts.enabled(context))
+                                scope.launch { runCatching { PickupAlerts.register(context) } }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -345,18 +424,19 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
         options: PrintOptions,
         addons: List<String>?,
         attachments: List<AttachmentDraft>,
+        otherAddon: String?,
         progress: (Float) -> Unit,
     ) {
         options.requireBatchRanges(attachments)
         val extra = attachments.orderAttachments()
         val session = requireNotNull(state.value.session)
-        check(!session.admin)
+        check(!session.admin && !state.value.shopLoading && !state.value.shopArchived)
         require(pdf.pages == options.pages)
-        val ref = db.collection("orders").document(id)
+        val ref = db.shopCollection(session.shopId, "orders").document(id)
         // A stable ID survives retries and process recreation. Resolve uncertain writes first.
         val existing = withTimeout(15000) { ref.get(Source.SERVER).await() }
         if (existing.exists()) {
-            val prior = PrintOrder.fromMap(id, existing.data.orEmpty())
+            val prior = PrintOrder.fromMap(id, existing.data.orEmpty(), session.shopId)
             check(prior.status !in listOf(OrderStatus.Cancelled, OrderStatus.Rejected)) {
                 "This request was closed. Check Orders, then discard this draft to start a new request."
             }
@@ -364,6 +444,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                 prior.options == options &&
                     prior.attachments == extra &&
                     prior.review?.addons.orEmpty() == addons.orEmpty() &&
+                    prior.review?.otherAddon.orEmpty() == otherAddon.orEmpty() &&
                     (prior.documentStore != "hosted" || prior.fileHash == pdf.sha256)
             ) {
                 "This request was already submitted with earlier print options. Check Orders before creating a new request."
@@ -371,7 +452,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
             return
         }
         val quoted = state.value.settings
-        val currentSettings = currentShopSettings()
+        val currentSettings = currentShopSettings(session.shopId)
         check(currentSettings.acceptingOrders) {
             "The shop has paused new requests. Your draft is saved."
         }
@@ -384,14 +465,24 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
             "This paper size is unavailable. Refresh and try again."
         }
         val review =
-            if (addons != null || specialPaper) {
+            if (addons != null || specialPaper || !otherAddon.isNullOrBlank()) {
                 check(state.value.reviewAvailable || specialPaper) {
                     "Order review is unavailable. Refresh and try again."
                 }
-                OrderReview(addons = addons.orEmpty())
+                OrderReview(
+                    addons = addons.orEmpty(),
+                    otherAddon = otherAddon?.trim()?.takeIf { it.isNotEmpty() },
+                )
             } else null
         val path =
-            uploadFiles(pdf, attachments, progress, session.uid, id.takeIf { review != null })
+            uploadFiles(
+                pdf,
+                attachments,
+                progress,
+                session.uid,
+                id.takeIf { review != null || session.shopId != NANO_SHOP },
+                session.shopId,
+            )
         val order =
             PrintOrder(
                 id,
@@ -405,6 +496,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                 fileHash = pdf.sha256,
                 review = review,
                 attachments = extra,
+                shopId = session.shopId,
             )
         withTimeout(25000) { ref.set(order.toMap()).await() }
         progress(1f)
@@ -413,11 +505,16 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
 
     override suspend fun transition(id: String, next: OrderStatus, note: String) {
         val session = requireNotNull(state.value.session)
+        check(!session.manageShops)
         withTimeout(25000) {
             db.runTransaction { tx ->
-                    val ref = db.collection("orders").document(id)
+                    val ref = db.shopCollection(session.shopId, "orders").document(id)
                     val old =
-                        PrintOrder.fromMap(id, tx.get(ref).data ?: error("Order no longer exists."))
+                        PrintOrder.fromMap(
+                            id,
+                            tx.get(ref).data ?: error("Order no longer exists."),
+                            session.shopId,
+                        )
                     check(next != OrderStatus.Accepted || old.canAccept) {
                         "The customer must approve the final price first."
                     }
@@ -435,7 +532,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                         )
                     if (next == OrderStatus.Accepted) {
                         val day = queueDay()
-                        val counterRef = db.collection("counters").document(day)
+                        val counterRef = db.shopCollection(session.shopId, "counters").document(day)
                         val count = (tx.get(counterRef).getLong("last") ?: 0) + 1
                         tx.set(counterRef, mapOf("last" to count, "orderId" to id))
                         updates["queue"] = count
@@ -455,6 +552,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
         progress: (Float) -> Unit,
         owner: String,
         orderId: String?,
+        shopId: String,
     ): String {
         val files = listOf(pdf) + attachments.map { it.pdf }
         val paths =
@@ -466,6 +564,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                         { progress((index + it) / files.size) },
                         owner,
                         orderId,
+                        shopId,
                     )
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException || files.size == 1)
@@ -479,13 +578,15 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
         return paths.first()
     }
 
-    private suspend fun currentShopSettings(): ShopSettings =
-        ShopSettings.fromMap(
-            withTimeout(15000) {
-                    db.collection("shopSettings").document("current").get(Source.SERVER).await()
-                }
-                .data
-        )
+    private suspend fun currentShopSettings(shopId: String): ShopSettings {
+        val snapshot = withTimeout(15000) { db.shopProfile(shopId).get(Source.SERVER).await() }
+        check(
+            (shopId == NANO_SHOP || snapshot.exists()) && snapshot.getBoolean("archived") != true
+        ) {
+            "Choose an available print shop."
+        }
+        return ShopSettings.fromMap(snapshot.data)
+    }
 
     override suspend fun reviewOrder(
         id: String,
@@ -497,8 +598,10 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
         progress: (Float) -> Unit,
     ) {
         val session = requireNotNull(state.value.session)
-        check(auth.currentUser?.uid == session.uid) { "Sign in to update this request." }
-        val ref = db.collection("orders").document(id)
+        check(!session.manageShops && auth.currentUser?.uid == session.uid) {
+            "Sign in to update this request."
+        }
+        val ref = db.shopCollection(session.shopId, "orders").document(id)
         val revisionChanges =
             if (action == ReviewAction.Revise) {
                 val correction = requireNotNull(draft)
@@ -514,7 +617,11 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                 }
                 val prior = withTimeout(15000) { ref.get(Source.SERVER).await() }
                 val order =
-                    PrintOrder.fromMap(id, prior.data ?: error("This request is unavailable."))
+                    PrintOrder.fromMap(
+                        id,
+                        prior.data ?: error("This request is unavailable."),
+                        session.shopId,
+                    )
                 if (
                     order.ownerId == session.uid &&
                         order.review?.stage == ReviewStage.Revised &&
@@ -526,7 +633,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                 )
                     return
                 order.updateReview(session, action, version)
-                val shop = currentShopSettings()
+                val shop = currentShopSettings(session.shopId)
                 check(shop.version == state.value.settings.version) {
                     "Shop rates changed. Review the new estimate."
                 }
@@ -536,7 +643,15 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                     shop,
                     state.value.printToolsAvailable,
                 )
-                val path = uploadFiles(pdf, correction.attachments, progress, session.uid, id)
+                val path =
+                    uploadFiles(
+                        pdf,
+                        correction.attachments,
+                        progress,
+                        session.uid,
+                        id,
+                        session.shopId,
+                    )
                 mapOf(
                     "fileName" to pdf.name.take(255),
                     "attachments" to extra.map { it.toMap() },
@@ -559,6 +674,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                         PrintOrder.fromMap(
                             id,
                             transaction.get(ref).data ?: error("This request is unavailable."),
+                            session.shopId,
                         )
                     val review = current.updateReview(session, action, version, note, quote)
                     transaction.update(
@@ -576,23 +692,29 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
     }
 
     override suspend fun cleanupPdf(id: String): Boolean {
-        check(state.value.session?.admin == true) { "Only the shop can remove expired PDFs." }
+        check(
+            state.value.session?.let { it.admin && !it.manageShops && it.shopId == NANO_SHOP } ==
+                true
+        ) {
+            "PDF cleanup is available for Nano Print only."
+        }
         val removed = HostedDocuments.cleanup(id)
         if (removed)
             cache
                 .listFiles()
-                ?.filter { it.name == "$id.pdf" || it.name.startsWith("$id-") }
+                ?.filter { it.name.contains("-$NANO_SHOP-$id-") }
                 ?.forEach { it.delete() }
         return removed
     }
 
     override suspend fun markPrinted(id: String, index: Int, checked: Boolean) {
-        check(state.value.session?.admin == true && state.value.printToolsAvailable)
-        val target = db.collection("orders").document(id)
+        val session = requireNotNull(state.value.session)
+        check(session.admin && !session.manageShops && state.value.printToolsAvailable)
+        val target = db.shopCollection(session.shopId, "orders").document(id)
         withTimeout(25000) {
             db.runTransaction { tx ->
                     val snap = tx.get(target)
-                    val order = PrintOrder.fromMap(id, requireNotNull(snap.data))
+                    val order = PrintOrder.fromMap(id, requireNotNull(snap.data), session.shopId)
                     val next = order.updatePrinted(index, checked)
                     tx.update(
                         target,
@@ -604,15 +726,17 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
     }
 
     override suspend fun setPickupTime(id: String, time: Long?) {
-        check(state.value.session?.admin == true) { "Only the shop can set a pickup estimate." }
+        val session = requireNotNull(state.value.session)
+        check(session.admin && !session.manageShops) { "Only the shop can set a pickup estimate." }
         require(validPickupTime(time)) { "Choose a pickup time within the next seven days." }
         withTimeout(25000) {
             db.runTransaction { tx ->
-                    val target = db.collection("orders").document(id)
+                    val target = db.shopCollection(session.shopId, "orders").document(id)
                     val order =
                         PrintOrder.fromMap(
                             id,
                             tx.get(target).data ?: error("Order no longer exists."),
+                            session.shopId,
                         )
                     check(
                         order.status in
@@ -630,23 +754,41 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
     }
 
     override suspend fun saveSettings(settings: ShopSettings) {
-        check(state.value.session?.admin == true)
+        val session = requireNotNull(state.value.session)
+        check(session.admin)
         withTimeout(25000) {
             db.runTransaction { tx ->
-                    val ref = db.collection("shopSettings").document("current")
+                    val ref = db.shopProfile(session.shopId)
                     val previous = tx.get(ref).data
+                    check(
+                        (session.shopId == NANO_SHOP || previous != null) &&
+                            previous?.get("archived") != true
+                    ) {
+                        "This shop is unavailable."
+                    }
                     val old = ShopSettings.fromMap(previous)
                     check(old.version == settings.version) {
                         "Shop details changed. Refresh and try again."
                     }
-                    val updated = settings.copy(version = old.version + 1).toMap()
+                    val updated =
+                        settings
+                            .copy(
+                                version = old.version + 1,
+                                retentionDays =
+                                    if (session.shopId == NANO_SHOP) settings.retentionDays else 0,
+                            )
+                            .toMap() + (previous.orEmpty().filterKeys { it == "archived" })
                     tx.set(ref, updated)
-                    if (previous?.containsKey("customServices") == true || "customServices" in updated) {
+                    if (
+                        previous?.containsKey("customServices") == true ||
+                            "customServices" in updated
+                    ) {
                         tx.set(
-                            db.collection("shopServiceCatalogs").document("nano"),
+                            db.collection("shopServiceCatalogs").document(session.shopId),
                             mapOf(
                                 "version" to old.version + 1,
-                                "customServices" to (updated["customServices"] ?: emptyMap<String, Any>()),
+                                "customServices" to
+                                    (updated["customServices"] ?: emptyMap<String, Any>()),
                             ),
                         )
                     }
@@ -661,7 +803,11 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                 "This PDF was removed under the shop’s retention policy. Your order history is still saved."
             }
             val session = requireNotNull(state.value.session) { "Sign in before opening a PDF." }
-            check(session.admin || session.uid == order.ownerId) {
+            check(
+                !session.manageShops &&
+                    order.shopId == session.shopId &&
+                    (session.admin || session.uid == order.ownerId)
+            ) {
                 "You do not have access to this PDF."
             }
             val fileHash =
@@ -669,7 +815,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                 else
                     order.attachments.getOrNull(index - 1)?.fileHash
                         ?: error("This PDF is unavailable.")
-            val target = File(cache, "${order.id}-$fileHash.pdf")
+            val target = File(cache, "${session.uid}-${order.shopId}-${order.id}-$fileHash.pdf")
             if (target.exists()) return@withContext target
             if (order.documentStore == "hosted")
                 return@withContext HostedDocuments.download(order, target, index)
@@ -691,8 +837,8 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
             }
         }
 
-    private suspend fun bindQueue(currentGeneration: Long, isAdmin: Boolean) {
-        val target = db.collection("queueStatus").document("current")
+    private suspend fun bindQueue(currentGeneration: Long, isAdmin: Boolean, shopId: String) {
+        val target = db.shopCollection(shopId, "queueStatus").document("current")
         try {
             withTimeout(10000) { target.get(Source.SERVER).await() }
         } catch (_: FirebaseFirestoreException) {
@@ -700,10 +846,10 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
         } catch (_: TimeoutCancellationException) {
             return
         }
-        if (currentGeneration != generation) return
+        if (currentGeneration != shopGeneration) return
         queueListener =
             target.addSnapshotListener { snapshot, error ->
-                if (error != null || currentGeneration != generation) return@addSnapshotListener
+                if (error != null || currentGeneration != shopGeneration) return@addSnapshotListener
                 val waiting = snapshot?.getLong("waiting")?.toInt()
                 val printing = snapshot?.getLong("printing")?.toInt()
                 val checkedAt = snapshot?.getLong("checkedAt")
@@ -719,13 +865,13 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
         var lastCounts: Pair<Int, Int>? = null
         var observedAt = 0L
         queueSourceListener =
-            db.collection("orders")
+            db.shopCollection(shopId, "orders")
                 .whereIn("status", listOf(OrderStatus.Accepted.label, OrderStatus.Printing.label))
                 .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                     if (
                         error != null ||
                             snapshot == null ||
-                            currentGeneration != generation ||
+                            currentGeneration != shopGeneration ||
                             snapshot.metadata.isFromCache ||
                             snapshot.metadata.hasPendingWrites()
                     )
@@ -744,7 +890,10 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                             withTimeout(15000) {
                                 db.runTransaction { tx ->
                                         val old = tx.get(target).getLong("checkedAt") ?: 0
-                                        if (currentGeneration == generation && old < next.checkedAt)
+                                        if (
+                                            currentGeneration == shopGeneration &&
+                                                old < next.checkedAt
+                                        )
                                             tx.set(target, next.toMap())
                                     }
                                     .await()
@@ -757,10 +906,10 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
 
     override fun close() {
         generation++
-        settingsListener?.remove()
-        queueListener?.remove()
-        queueSourceListener?.remove()
-        listener?.remove()
+        stopShopListeners()
+        directoryListener?.remove()
+        nanoProfileListener?.remove()
+        staffListener?.remove()
         auth.removeAuthStateListener(authListener)
         scope.cancel()
     }

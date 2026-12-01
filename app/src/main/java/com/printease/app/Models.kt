@@ -135,11 +135,14 @@ data class ShopSettings(
             (if (paperStock == PaperStock()) emptyMap()
             else mapOf("paperStock" to paperStock.toMap())) +
             (serviceCatalog?.let { mapOf("serviceCatalog" to it) } ?: emptyMap()) +
-            (if (customServices.isEmpty()) emptyMap() else mapOf(
-                "customServices" to customServices.mapValues { (_, service) ->
-                    mapOf("name" to service.name, "price" to service.price)
-                }
-            ))
+            (if (customServices.isEmpty()) emptyMap()
+            else
+                mapOf(
+                    "customServices" to
+                        customServices.mapValues { (_, service) ->
+                            mapOf("name" to service.name, "price" to service.price)
+                        }
+                ))
 
     companion object {
         fun fromMap(m: Map<String, Any?>?) =
@@ -173,16 +176,24 @@ data class ShopSettings(
                     m["ratesConfirmed"] as? Boolean ?: false,
                     (m["pickupSchedule"] as? Map<*, *>)?.let(PickupSchedule::fromMap),
                     PaperStock.fromMap(m["paperStock"] as? Map<*, *>),
-                    (m["serviceCatalog"] as? Map<*, *>)?.entries?.mapNotNull { (id, price) ->
-                        if (id is String && price is Number) id to price.toLong() else null
-                    }?.toMap(),
-                    (m["customServices"] as? Map<*, *>)?.entries?.mapNotNull { (id, value) ->
-                        if (id !is String || id !in customServiceSlots) return@mapNotNull null
-                        val entry = value as? Map<*, *> ?: return@mapNotNull null
-                        val name = entry["name"] as? String ?: return@mapNotNull null
-                        val price = (entry["price"] as? Number)?.toLong() ?: return@mapNotNull null
-                        runCatching { id to CustomShopService(name, price) }.getOrNull()
-                    }?.toMap().orEmpty(),
+                    (m["serviceCatalog"] as? Map<*, *>)
+                        ?.entries
+                        ?.mapNotNull { (id, price) ->
+                            if (id is String && price is Number) id to price.toLong() else null
+                        }
+                        ?.toMap(),
+                    (m["customServices"] as? Map<*, *>)
+                        ?.entries
+                        ?.mapNotNull { (id, value) ->
+                            if (id !is String || id !in customServiceSlots) return@mapNotNull null
+                            val entry = value as? Map<*, *> ?: return@mapNotNull null
+                            val name = entry["name"] as? String ?: return@mapNotNull null
+                            val price =
+                                (entry["price"] as? Number)?.toLong() ?: return@mapNotNull null
+                            runCatching { id to CustomShopService(name, price) }.getOrNull()
+                        }
+                        ?.toMap()
+                        .orEmpty(),
                 )
     }
 }
@@ -323,6 +334,7 @@ data class Session(
     val photoUrl: String? = null,
     val googleAccount: Boolean = false,
     val manageShops: Boolean = admin,
+    val shopId: String = NANO_SHOP,
 )
 
 data class PdfFile(
@@ -356,6 +368,7 @@ data class PrintOrder(
     val review: OrderReview? = null,
     val attachments: List<OrderAttachment> = emptyList(),
     val printedFiles: List<Int> = emptyList(),
+    val shopId: String = NANO_SHOP,
 ) {
     init {
         require(documentStore in listOf("firebase", "hosted"))
@@ -363,8 +376,8 @@ data class PrintOrder(
         if (documentStore == "hosted") {
             require(fileHash != null && Regex("[a-f0-9]{64}").matches(fileHash))
             require(
-                storagePath == "hosted/$ownerId/$fileHash.pdf" ||
-                    storagePath == "hosted/$ownerId/$id/$fileHash.pdf"
+                storagePath == hostedKey(shopId, ownerId, "$id/$fileHash") ||
+                    (shopId == NANO_SHOP && storagePath == hostedKey(shopId, ownerId, fileHash))
             )
         }
     }
@@ -400,7 +413,7 @@ data class PrintOrder(
             (if (printedFiles.isEmpty()) emptyMap() else mapOf("printedFiles" to printedFiles))
 
     companion object {
-        fun fromMap(id: String, d: Map<String, Any?>): PrintOrder {
+        fun fromMap(id: String, d: Map<String, Any?>, shopId: String = NANO_SHOP): PrintOrder {
             val o = d["options"] as? Map<*, *> ?: error("Missing print options")
             return PrintOrder(
                 id,
@@ -443,6 +456,7 @@ data class PrintOrder(
                     ?.map { OrderAttachment.fromMap(it as Map<*, *>) }
                     .orEmpty(),
                 (d["printedFiles"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }.orEmpty(),
+                shopId,
             )
         }
     }
@@ -461,6 +475,11 @@ data class ShopState(
     val paperSizesAvailable: Boolean = false,
     val printToolsAvailable: Boolean = false,
     val queueStatus: QueueStatus? = null,
+    val shops: List<PrintShop> = emptyList(),
+    val directoryError: String? = null,
+    val directoryLoading: Boolean = false,
+    val shopLoading: Boolean = false,
+    val shopArchived: Boolean = false,
 )
 
 data class QueueStatus(val waiting: Int, val printing: Int, val checkedAt: Long) {

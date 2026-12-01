@@ -28,19 +28,24 @@ internal fun ServiceRequestsContent(
     selectedRequest: String,
     pickup: NativePickup,
     securePickup: Boolean,
+    startForm: Boolean = false,
 ) {
     val accepting = settings.acceptingOrders
     val shopName = settings.name
     var requests by remember(session.uid) { mutableStateOf<List<ServiceRequest>?>(null) }
     var loadError by remember(session.uid) { mutableStateOf<String?>(null) }
-    var page by rememberSaveable(session.uid, selectedRequest) { mutableStateOf(selectedRequest) }
+    var page by
+        rememberSaveable(session.uid, session.shopId, selectedRequest) {
+            mutableStateOf(if (startForm && accepting) "new" else selectedRequest)
+        }
     var saveError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var upload by remember { mutableStateOf<Pair<String, Float>?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(session.uid, session.admin) {
+    LaunchedEffect(session) {
         desk.requests(session).catch { loadError = deskError(it) }.collect { requests = it }
     }
+    val draftOwner = scopedReadKey(session.shopId, session.uid)
     fun action(block: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -75,7 +80,8 @@ internal fun ServiceRequestsContent(
             val id = savingDesignId
             savingDesignId = null
             val back = savingBack
-            if (uri != null && id != null) action { desk.saveDesign(id, uri, context, back) }
+            if (uri != null && id != null)
+                action { desk.saveDesign(id, uri, context, back, session.shopId) }
         }
     key(page) {
         Column(
@@ -117,7 +123,7 @@ internal fun ServiceRequestsContent(
                     ServiceForm(
                         documents,
                         desk,
-                        session.uid,
+                        draftOwner,
                         enhanced,
                         settings,
                         busy,
@@ -146,7 +152,7 @@ internal fun ServiceRequestsContent(
                         } finally {
                             upload = null
                         }
-                        desk.clearDraft(session.uid)
+                        desk.clearDraft(draftOwner)
                         page = draft.id
                     }
                 }
@@ -260,7 +266,7 @@ internal fun ServiceRequestsContent(
         PreviewDialog(
             name = (if (back) request.backName else request.designName).orEmpty(),
             documents = documents,
-            load = { desk.loadDesign(request.id, back) },
+            load = { desk.loadDesign(request.id, back, session.shopId) },
             deleteLoadedFile = !BuildConfig.DEMO,
             onClose = { previewDesign = null },
         )

@@ -5,8 +5,10 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import com.printease.app.draft.PrintDraftStore
 import com.google.firebase.FirebaseApp
+import com.printease.app.draft.PrintDraftStore
+import com.printease.app.shop.ShopManagement
+import com.printease.app.shop.ShopMediaApi
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -19,6 +21,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     val documents = Documents(application)
     internal val serviceDesk = ServiceDesk(application, documents)
     internal val pickup = NativePickup(application)
+    internal val shopManagement = ShopManagement()
     internal val orderHistory = NativeOrderHistory()
     internal val historicalOrder = MutableStateFlow<PrintOrder?>(null)
 
@@ -27,9 +30,16 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         repository!!.transition(id, OrderStatus.Completed)
     }
 
+    val detailBackRoute = saved.getStateFlow("detailBackRoute", "orders")
+
     internal fun openHistoryOrder(order: PrintOrder) {
+        openSavedOrder(order, "history")
+    }
+
+    private fun openSavedOrder(order: PrintOrder, backRoute: String) {
         if (busy.value) return
         historicalOrder.value = order
+        saved["detailBackRoute"] = backRoute
         saved["selected"] = order.id
         navigate("detail")
     }
@@ -84,6 +94,12 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     val revisionNote = saved.getStateFlow<String?>("revisionNote", null)
     val revisionId = saved.getStateFlow<String?>("revisionId", null)
     val submittedId = saved.getStateFlow<String?>("submittedId", null)
+
+    val otherAddon = saved.getStateFlow("otherAddon", "")
+
+    fun changeOtherAddon(value: String) {
+        if (!busy.value) saved["otherAddon"] = value.take(300)
+    }
 
     fun toggleAddon(id: String) {
         val current = addons.value
@@ -180,8 +196,45 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         if (!busy.value) saved["route"] = value
     }
 
+    internal fun selectShop(id: String, destination: String) {
+        if (busy.value) return
+        val current = shop.value.session ?: return
+        if (current.shopId != id && revisionId.value != null && destination == "request") {
+            events.trySend(
+                "Finish or discard the correction before starting a request at another shop."
+            )
+            return
+        }
+        if (current.shopId != id && revisionId.value != null) {
+            events.trySend("Finish or discard the correction before switching shops.")
+            return
+        }
+        val result = runCatching { repository!!.selectShop(id) }
+        result
+            .onSuccess {
+                if (current.shopId != id) {
+                    historicalOrder.value = null
+                    saved["historyId"] = null as String?
+                    saved["selected"] = ""
+                    saved["selectedService"] = ""
+                    saved["submittedId"] = null as String?
+                    saved.remove<String>("draftId")
+                }
+                navigate(destination)
+            }
+            .onFailure {
+                events.trySend(
+                    (it as? Exception)?.let(::friendlyError) ?: "Could not open this shop."
+                )
+            }
+    }
+
     internal fun openDeskAlert(alert: DeskAlert) {
         if (busy.value) return
+        if (shop.value.session?.shopId != alert.shopId) {
+            selectShop(alert.shopId, "orders")
+            if (shop.value.session?.shopId != alert.shopId) return
+        }
         if (alert.kind == "orders") {
             saved["selected"] = alert.id
             saved["route"] = "order-messages"
@@ -197,7 +250,19 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         saved["route"] = "services"
     }
 
+    internal fun openShopOrder(order: PrintOrder) {
+        val current = shop.value.session ?: return
+        if (current.shopId != order.shopId) {
+            selectShop(order.shopId, "orders")
+            if (shop.value.session?.shopId != order.shopId) return
+            // Keep the selected row readable while the shop-specific listener connects.
+            openSavedOrder(order, "orders")
+        } else openOrder(order.id)
+    }
+
     fun openOrder(id: String) {
+        if (busy.value) return
+        saved["detailBackRoute"] = "orders"
         historicalOrder.value = null
         saved["selected"] = id
         navigate("detail")
@@ -209,15 +274,16 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         navigate("home")
     }
 
-    fun refresh() = action(timeoutMessage = "Could not refresh. Check your connection and try again.") {
-        refreshing.value = true
-        try {
-            repository?.refresh()
-            refreshVersion.update { it + 1 }
-        } finally {
-            refreshing.value = false
+    fun refresh() =
+        action(timeoutMessage = "Could not refresh. Check your connection and try again.") {
+            refreshing.value = true
+            try {
+                repository?.refresh()
+                refreshVersion.update { it + 1 }
+            } finally {
+                refreshing.value = false
+            }
         }
-    }
 
     fun signOut() = action {
         historicalOrder.value = null
@@ -304,6 +370,14 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         }
         val options = options.value.copy(pages = document.pages)
         val revision = revisionId.value
+        if (revision != null) {
+            check(
+                saved.get<String>("revisionShopId").orEmpty().ifBlank { NANO_SHOP } ==
+                    shop.value.session?.shopId
+            ) {
+                "Open the correction from its original shop before sending it."
+            }
+        }
         val progressUpdate: (Float) -> Unit = { progress.value = it }
         val temporary = mutableListOf<File>()
         val originalAttachments = attachments.value
@@ -331,7 +405,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
                 )
             } else {
                 val reviewAvailable = shop.value.reviewAvailable
-                check(reviewAvailable || addons.value.isEmpty()) {
+                check(reviewAvailable || addons.value.isEmpty() && otherAddon.value.isBlank()) {
                     "Add-ons are unavailable. Refresh before submitting."
                 }
                 repository!!.submit(
@@ -340,6 +414,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
                     outputOptions,
                     addons.value.takeIf { reviewAvailable },
                     extras,
+                    otherAddon.value.trim().takeIf { it.isNotEmpty() },
                     progressUpdate,
                 )
             }
@@ -364,6 +439,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         saved.remove<String>("pdfName")
         saved.remove<String>("draftId")
         saved["draftAddons"] = arrayListOf<String>()
+        saved["otherAddon"] = ""
         saved["revisionId"] = null as String?
         saved["revisionNote"] = null as String?
         saved.remove<Long>("revisionVersion")
@@ -429,6 +505,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
             repository!!.reviewOrder(id, action, version, note, quote)
             if (
                 !BuildConfig.DEMO &&
+                    shop.value.session?.shopId == NANO_SHOP &&
                     action in listOf(ReviewAction.Quote, ReviewAction.RequestCorrection)
             ) {
                 try {
@@ -478,7 +555,10 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         }
         val restoredOptions =
             try {
-                order.options.copy(pages = imported.pages, color = revision == null || order.options.color)
+                order.options.copy(
+                    pages = imported.pages,
+                    color = revision == null || order.options.color,
+                )
             } catch (error: Exception) {
                 File(imported.path).delete()
                 throw error
@@ -509,7 +589,9 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         saved["pdfName"] = imported.name
         draftId = revision?.id ?: UUID.randomUUID().toString()
         saved["draftAddons"] = ArrayList(order.review?.addons.orEmpty())
+        saved["otherAddon"] = order.review?.otherAddon.orEmpty()
         saved["revisionId"] = revision?.id
+        saved["revisionShopId"] = revision?.let { order.shopId }
         saved["revisionVersion"] = revision?.version
         saved["revisionNote"] = revision?.note
         setOptions(restoredOptions)
@@ -519,6 +601,25 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
             if (revision != null) "Update the PDF or print options, then send your correction."
             else "Repeat draft ready. Review current prices before sending."
         )
+    }
+
+    internal fun createShop(settings: ShopSettings, staffId: String) = action {
+        shopManagement.create(requireNotNull(shop.value.session), settings, staffId)
+        events.send("Printing shop added.")
+    }
+
+    internal fun archiveShop() = action {
+        shopManagement.archive(requireNotNull(shop.value.session))
+        saved["route"] = "shops"
+        events.send("Shop archived.")
+    }
+
+    internal fun saveShopMedia(mapUrl: String, photo: Uri?) = action {
+        val current = requireNotNull(shop.value.session)
+        ShopMediaApi.save(getApplication(), current, mapUrl, photo)
+        refreshVersion.value++
+        saved["route"] = "settings"
+        events.send("Shop photo and location saved.")
     }
 
     fun saveSettings(settings: ShopSettings) = action {
@@ -536,7 +637,11 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
             }
         }
         repository!!.transition(id, status, if (status == OrderStatus.Completed) "" else note)
-        if (!BuildConfig.DEMO && status == OrderStatus.Ready) {
+        if (
+            !BuildConfig.DEMO &&
+                shop.value.session?.shopId == NANO_SHOP &&
+                status == OrderStatus.Ready
+        ) {
             try {
                 val failed = HostedDocuments.notifyReady(id)
                 if (failed) {

@@ -26,12 +26,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.io.File
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.launch
 import com.printease.app.services.MessageThread
 import com.printease.app.services.ServiceRequestsContent
+import com.printease.app.shop.ShopMedia
+import com.printease.app.shop.ShopMediaApi
+import com.printease.app.shop.ShopMediaScreen
+import com.printease.app.shop.ShopPicker
 import com.printease.app.shop.ShopSettingsContent
+import com.printease.app.shop.StaffAccessScreen
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 @Composable
 fun PrintEase(
@@ -54,6 +61,7 @@ fun PrintEase(
     val submittedId by model.submittedId.collectAsStateWithLifecycle()
     val pdf by model.pdf.collectAsStateWithLifecycle()
     val attachments by model.attachments.collectAsStateWithLifecycle()
+    val otherAddon by model.otherAddon.collectAsStateWithLifecycle()
     val options by model.options.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var signOut by remember { mutableStateOf(false) }
@@ -83,39 +91,86 @@ fun PrintEase(
         model.messages.collect { snackbar.showSnackbar(it, duration = SnackbarDuration.Long) }
     }
     val session = state.session
+    LaunchedEffect(session?.uid, session?.shopId, session?.admin) {
+        preview = null
+        draftPreview = -1
+        downloadOrder = null
+    }
     val route =
-        if (session?.manageShops == true && requestedRoute !in listOf("home", "account", "settings"))
+        if (
+            session?.manageShops == true &&
+                requestedRoute !in
+                    listOf("home", "account", "settings", "shops", "staff", "shop-media")
+        )
             "home"
         else requestedRoute
     val selectedService by model.selectedService.collectAsStateWithLifecycle()
     val historical by model.historicalOrder.collectAsStateWithLifecycle()
-    val historyId = historical?.id?.takeIf { it == selected }
+    val historyId =
+        historical?.id?.takeIf { it == selected && historical?.shopId == session?.shopId }
+    val detailBackRoute by model.detailBackRoute.collectAsStateWithLifecycle()
     var securePickup by remember(session?.uid) { mutableStateOf(BuildConfig.DEMO) }
     LaunchedEffect(session?.uid) { if (session != null) securePickup = model.pickup.enabled() }
-    LaunchedEffect(session?.uid, historyId) {
+    LaunchedEffect(session?.uid, session?.shopId, historyId) {
         if (!BuildConfig.DEMO && session != null && historyId != null)
             model.orderHistory
-                .observe(historyId)
+                .observe(historyId, session.shopId)
                 .catch { model.historicalOrder.value = null }
                 .collect { model.historicalOrder.value = it }
     }
-    var deskEnhanced by remember(session?.uid, session?.admin) { mutableStateOf(BuildConfig.DEMO) }
+    val customerId = session?.uid?.takeIf { !BuildConfig.DEMO && !session.admin }
+    val directoryIds = state.shops.map { it.id }.toSet()
+    var deskEnhanced by remember(session) { mutableStateOf(BuildConfig.DEMO) }
     var deskAlerts by
-        remember(session?.uid, session?.admin, session?.manageShops) { mutableStateOf(emptyList<DeskAlert>()) }
-    LaunchedEffect(session?.uid, session?.admin, session?.manageShops) {
-        if (session != null) {
-            deskEnhanced = model.serviceDesk.enhancements()
-            if (deskEnhanced && !session.manageShops)
-                model.serviceDesk.alerts(session).catch {}.collect { deskAlerts = it }
+        remember(session?.uid, session?.admin) { mutableStateOf(emptyList<DeskAlert>()) }
+    LaunchedEffect(session) {
+        if (session != null) deskEnhanced = model.serviceDesk.enhancements(session.shopId)
+    }
+    val alertShops =
+        if (customerId != null) directoryIds + session!!.shopId
+        else if (session != null && !session.manageShops) setOf(session.shopId) else emptySet()
+    LaunchedEffect(session?.uid, session?.admin, alertShops, refreshVersion) {
+        if (session == null || alertShops.isEmpty()) {
+            deskAlerts = emptyList()
+        } else {
+            val watch =
+                alertShops.map { id ->
+                    model.serviceDesk.alerts(session.copy(shopId = id)).catch { emit(emptyList()) }
+                }
+            combine(watch) { lists -> lists.asList().flatten().sortedByDescending { it.time } }
+                .collect { deskAlerts = it }
+        }
+    }
+    var allCustomerOrders by remember(customerId) { mutableStateOf(emptyList<PrintOrder>()) }
+    LaunchedEffect(customerId, directoryIds, refreshVersion) {
+        if (customerId != null && directoryIds.isNotEmpty()) {
+            customerShopOrders(customerId, directoryIds).collect { allCustomerOrders = it }
+        }
+    }
+    var shopMedia by remember { mutableStateOf(emptyMap<String, ShopMedia>()) }
+    LaunchedEffect(session?.uid, refreshVersion) {
+        if (session != null && !BuildConfig.DEMO) {
+            try {
+                shopMedia = ShopMediaApi.list()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Bundled shop images and the last successful media list remain available.
+            }
         }
     }
     val mainRoute = route in listOf("home", "orders", "account")
     val backRoute =
         when (route) {
-            "settings" -> "account"
-            "services" -> "home"
+            "staff",
+            "shop-media" -> "settings"
+            "settings" -> if (session?.manageShops == true) "shops" else "account"
+            "print-shops" -> "home"
+            "shops" -> "home"
+            "services",
+            "new-service" -> "home"
             "order-messages" -> "detail"
-            "detail" -> if (historyId != null) "history" else "orders"
+            "detail" -> detailBackRoute
             else -> "orders"
         }
     BackHandler(enabled = session != null && !mainRoute) { if (!busy) model.navigate(backRoute) }
@@ -132,8 +187,14 @@ fun PrintEase(
                                 when (route) {
                                     "request" -> "New print request"
                                     "settings" -> "Shop settings"
-                                    "services" -> "Service requests"
-                                    "history" -> if (session.admin) "Print history" else "Find print orders"
+                                    "staff" -> "Staff access"
+                                    "shop-media" -> "Shop photo and location"
+                                    "print-shops",
+                                    "shops" -> "Choose a print shop"
+                                    "services",
+                                    "new-service" -> "Service requests"
+                                    "history" ->
+                                        if (session.admin) "Print history" else "Find print orders"
                                     "order-messages" -> "Order messages"
                                     else -> "Order details"
                                 },
@@ -171,11 +232,13 @@ fun PrintEase(
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     listOfNotNull(
                             Triple("home", "Home", Icons.Default.GridView),
-                            if (session.manageShops) null else Triple(
-                                "orders",
-                                if (session.admin) "Queue" else "Orders",
-                                Icons.AutoMirrored.Filled.ReceiptLong,
-                            ),
+                            if (session.manageShops) null
+                            else
+                                Triple(
+                                    "orders",
+                                    if (session.admin) "Queue" else "Orders",
+                                    Icons.AutoMirrored.Filled.ReceiptLong,
+                                ),
                             Triple("account", "Account", Icons.Default.PersonOutline),
                         )
                         .forEach { (target, label, icon) ->
@@ -193,12 +256,20 @@ fun PrintEase(
         },
     ) { insets ->
         Box(
-            Modifier.fillMaxSize().padding(insets).imePadding().pullToRefresh(
-                isRefreshing = refreshing,
-                state = pullRefresh,
-                enabled = session != null && (!busy || refreshing) && preview == null && draftPreview < 0 && !signOut,
-                onRefresh = model::refresh,
-            ),
+            Modifier.fillMaxSize()
+                .padding(insets)
+                .imePadding()
+                .pullToRefresh(
+                    isRefreshing = refreshing,
+                    state = pullRefresh,
+                    enabled =
+                        session != null &&
+                            (!busy || refreshing) &&
+                            preview == null &&
+                            draftPreview < 0 &&
+                            !signOut,
+                    onRefresh = model::refresh,
+                ),
             contentAlignment = Alignment.TopCenter,
         ) {
             when {
@@ -236,7 +307,23 @@ fun PrintEase(
                         dark = dark,
                         onToggleTheme = onToggleTheme,
                     )
-                route == "request" ->
+                route in listOf("print-shops", "shops") || session.manageShops && route == "home" ->
+                    ShopPicker(
+                        state,
+                        route == "print-shops",
+                        busy,
+                        onCreate = if (session.manageShops) model::createShop else null,
+                    ) { id ->
+                        model.selectShop(
+                            id,
+                            if (session.manageShops) "settings"
+                            else if (route == "print-shops") "request" else "orders",
+                        )
+                    }
+                state.shopLoading &&
+                    route in listOf("request", "settings", "services", "new-service") ->
+                    CircularProgressIndicator(Modifier.padding(32.dp))
+                route == "request" && !session.admin ->
                     RequestContent(
                         pdf,
                         options,
@@ -258,6 +345,8 @@ fun PrintEase(
                         requestedAddons = requestedAddons,
                         revisionNote = revisionNote,
                         onAddon = model::toggleAddon,
+                        otherAddon = otherAddon,
+                        onOtherAddon = model::changeOtherAddon,
                         attachments = attachments,
                         onAddFiles = model::addFiles,
                         onChangeAttachment = model::changeAttachment,
@@ -275,23 +364,33 @@ fun PrintEase(
                         model::openHistoryOrder,
                         refreshVersion,
                     )
-                route == "services" ->
-                    ServiceRequestsContent(
-                        model.serviceDesk,
-                        model.documents,
-                        session,
-                        state.settings,
-                        deskEnhanced,
-                        deskAlerts,
-                        selectedService,
-                        model.pickup,
-                        securePickup,
-                    )
+                (route == "services" || route == "new-service") && !session.manageShops ->
+                    key(session.uid, session.shopId) {
+                        ServiceRequestsContent(
+                            model.serviceDesk,
+                            model.documents,
+                            session,
+                            state.settings.copy(
+                                acceptingOrders =
+                                    state.settings.acceptingOrders &&
+                                        !state.shopArchived &&
+                                        state.settingsError == null
+                            ),
+                            deskEnhanced,
+                            deskAlerts.filter { it.shopId == session.shopId },
+                            selectedService,
+                            model.pickup,
+                            securePickup,
+                            startForm = route == "new-service",
+                        )
+                    }
                 route == "order-messages" -> {
                     val order =
                         state.orders.find { it.id == selected }
                             ?: historical?.takeIf {
-                                it.id == selected && (session.admin || it.ownerId == session.uid)
+                                it.id == selected &&
+                                    it.shopId == session.shopId &&
+                                    (session.admin || it.ownerId == session.uid)
                             }
                     if (order != null)
                         Column(
@@ -309,7 +408,11 @@ fun PrintEase(
                                 state.settings.name,
                                 order.ownerId,
                                 deskEnhanced,
-                                deskAlerts.find { it.kind == "orders" && it.id == selected },
+                                deskAlerts.find {
+                                    it.shopId == session.shopId &&
+                                        it.kind == "orders" &&
+                                        it.id == selected
+                                },
                             )
                         }
                     else EmptyPanel("Order unavailable", "Return to Orders to open your request.")
@@ -318,7 +421,9 @@ fun PrintEase(
                     val order =
                         state.orders.find { it.id == selected }
                             ?: historical?.takeIf {
-                                it.id == selected && (session.admin || it.ownerId == session.uid)
+                                it.id == selected &&
+                                    it.shopId == session.shopId &&
+                                    (session.admin || it.ownerId == session.uid)
                             }
                     if (order != null)
                         OrderDetail(
@@ -342,7 +447,11 @@ fun PrintEase(
                             onEdit = { model.editCorrection(order) },
                             onCleanup = { model.cleanupPdf(order.id) },
                             onSaveFile = { index -> downloadPdf(order, index) },
-                            onMessages = if (session.manageShops) null else { { model.navigate("order-messages") } },
+                            onMessages =
+                                if (session.manageShops) null
+                                else {
+                                    { model.navigate("order-messages") }
+                                },
                             securePickup = securePickup,
                             pickupPanel = {
                                 if (securePickup)
@@ -375,14 +484,45 @@ fun PrintEase(
                             Icons.Default.CloudOff,
                         )
                 }
+                route == "shop-media" && session.admin && !BuildConfig.DEMO ->
+                    ShopMediaScreen(shopMedia[session.shopId], busy, model::saveShopMedia)
+                route == "staff" && session.admin && !BuildConfig.DEMO ->
+                    StaffAccessScreen(
+                        session,
+                        state.settings.name,
+                        state.shops,
+                        model.shopManagement,
+                        refreshVersion,
+                    )
+                route == "settings" && session.admin && state.shopArchived ->
+                    EmptyPanel(
+                        "Archived shop",
+                        "Choose another shop to edit details or manage staff.",
+                    )
                 route == "settings" && session.admin ->
                     ShopSettingsContent(
                         state.settings,
                         busy,
-                        retentionAvailable = state.reviewAvailable && !BuildConfig.DEMO,
+                        retentionAvailable =
+                            state.reviewAvailable &&
+                                !BuildConfig.DEMO &&
+                                session.shopId == NANO_SHOP,
                         scheduleAvailable = state.paperSizesAvailable,
                         stockAvailable = state.printToolsAvailable,
                         onSave = model::saveSettings,
+                        onStaff =
+                            if (BuildConfig.DEMO) null
+                            else {
+                                { model.navigate("staff") }
+                            },
+                        onMedia =
+                            if (BuildConfig.DEMO) null
+                            else {
+                                { model.navigate("shop-media") }
+                            },
+                        onArchive =
+                            if (session.manageShops && !BuildConfig.DEMO) model::archiveShop
+                            else null,
                     )
                 route == "account" ->
                     AccountContent(
@@ -392,18 +532,36 @@ fun PrintEase(
                         model::demoLogin,
                         { signOut = true },
                         settings = state.settings,
-                        onSettings = { model.navigate("settings") },
+                        shopMedia = shopMedia[session.shopId],
+                        onSettings = {
+                            model.navigate(if (session.manageShops) "shops" else "settings")
+                        },
                     )
-                session.manageShops ->
-                    EmptyPanel("Shop administration", "Open PrintEase on the web to manage shops and staff.")
                 else ->
                     Dashboard(
                         state,
                         BuildConfig.DEMO,
                         route == "home",
-                        onNew = { model.navigate("request") },
-                        onOrder = model::openOrder,
+                        onNew = {
+                            model.navigate(
+                                if (BuildConfig.DEMO || revisionNote != null) "request"
+                                else "print-shops"
+                            )
+                        },
+                        onChooseShop =
+                            if (BuildConfig.DEMO || session.admin) null
+                            else {
+                                { model.navigate("shops") }
+                            },
+                        onOrder = model::openShopOrder,
+                        shopMedia = shopMedia,
+                        customerOrders =
+                            if (customerId == null) null
+                            else
+                                allCustomerOrders.filterNot { it.shopId == session.shopId } +
+                                    state.orders,
                         onServices = model::openServices,
+                        onShopServices = { model.selectShop(it, "new-service") },
                         onHistory = { model.navigate("history") },
                         inbox = {
                             if (deskAlerts.isNotEmpty())
@@ -415,15 +573,25 @@ fun PrintEase(
                                     )
                                     for (alert in deskAlerts) {
                                         val order =
-                                            state.orders.find {
-                                                alert.kind == "orders" && it.id == alert.id
+                                            (state.orders + allCustomerOrders).find {
+                                                alert.kind == "orders" &&
+                                                    it.id == alert.id &&
+                                                    it.shopId == alert.shopId
                                             }
                                         val label =
                                             order?.fileName
                                                 ?: if (alert.kind == "orders") "Print request"
                                                 else "Service request"
+                                        val shopLabel =
+                                            state.shops
+                                                .find { it.id == alert.shopId }
+                                                ?.settings
+                                                ?.name
                                         PressTextButton({ model.openDeskAlert(alert) }) {
-                                            Text("$label · ${alert.id.takeLast(6).uppercase()}")
+                                            Text(
+                                                if (shopLabel != null) "$shopLabel · $label"
+                                                else "$label · ${alert.id.takeLast(6).uppercase()}"
+                                            )
                                         }
                                     }
                                 }
@@ -432,11 +600,12 @@ fun PrintEase(
                         hasDraft = pdf != null,
                     )
             }
-            if (session != null) PullToRefreshDefaults.Indicator(
-                state = pullRefresh,
-                isRefreshing = refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
+            if (session != null)
+                PullToRefreshDefaults.Indicator(
+                    state = pullRefresh,
+                    isRefreshing = refreshing,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
         }
     }
     if (signOut)

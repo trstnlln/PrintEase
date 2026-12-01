@@ -39,6 +39,7 @@ internal val shopServices =
         "tarpaulin" to "Tarpaulin layout & CAD",
         "brochure-booklet" to "Brochure & Booklet",
     )
+
 internal fun shopServiceName(service: String) =
     if (service == "school-supplies") "School supplies" else shopServices[service].orEmpty()
 
@@ -94,7 +95,12 @@ internal data class ServiceDraft(
     val back: PdfFile? = null,
 )
 
-internal data class DeskAlert(val kind: String, val id: String, val time: Long)
+internal data class DeskAlert(
+    val kind: String,
+    val id: String,
+    val time: Long,
+    val shopId: String = NANO_SHOP,
+)
 
 internal data class DeskMessage(
     val id: String,
@@ -129,7 +135,8 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
         }
 
     fun requests(session: Session): Flow<List<ServiceRequest>> =
-        if (BuildConfig.DEMO)
+        if (session.manageShops) flowOf(emptyList())
+        else if (BuildConfig.DEMO)
             changes.map {
                 localRows("request/")
                     .map { (id, values) -> request(id, values) }
@@ -137,7 +144,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                     .sortedByDescending { it.updatedAt }
             }
         else {
-            val requests = firestore.collection("serviceRequests")
+            val requests = firestore.shopCollection(session.shopId, "serviceRequests")
             val query =
                 if (session.admin) requests else requests.whereEqualTo("ownerId", session.uid)
             query.watch().map { rows ->
@@ -147,7 +154,12 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
             }
         }
 
-    fun messages(session: Session, parent: String, id: String, count: Long = 100): Flow<List<DeskMessage>> =
+    fun messages(
+        session: Session,
+        parent: String,
+        id: String,
+        count: Long = 100,
+    ): Flow<List<DeskMessage>> =
         if (session.manageShops) flowOf(emptyList())
         else if (BuildConfig.DEMO)
             changes.map {
@@ -158,7 +170,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
             }
         else
             firestore
-                .collection(parent)
+                .shopCollection(session.shopId, parent)
                 .document(id)
                 .collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
@@ -172,15 +184,12 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                     }
                 }
 
-    suspend fun enhancements(): Boolean {
+    suspend fun enhancements(shopId: String = NANO_SHOP): Boolean {
         if (BuildConfig.DEMO) return true
+        val capability = if (shopId == NANO_SHOP) "service-desk-v2" else "scoped-services-v1"
         return try {
-            firestore
-                .collection("capabilities")
-                .document("service-desk-v2")
-                .get(Source.SERVER)
-                .await()
-            prefs.edit().putBoolean("capability-v2", true).apply()
+            firestore.collection("capabilities").document(capability).get(Source.SERVER).await()
+            prefs.edit().putBoolean(capability, true).apply()
             true
         } catch (error: CancellationException) {
             throw error
@@ -189,9 +198,9 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                 error.code ==
                     com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED
             ) {
-                prefs.edit().remove("capability-v2").apply()
+                prefs.edit().remove(capability).apply()
                 false
-            } else prefs.getBoolean("capability-v2", false)
+            } else prefs.getBoolean(capability, false)
         }
     }
 
@@ -208,14 +217,14 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                         val seen = reads[key]?.time("seenAt") ?: 0
                         val time = row.time(field)
                         if ((session.admin || row["ownerId"] == session.uid) && time > seen)
-                            DeskAlert(row.text("kind"), row.text("id"), time)
+                            DeskAlert(row.text("kind"), row.text("id"), time, session.shopId)
                         else null
                     }
                     .sortedByDescending { it.time }
             }
         val activities =
             firestore
-                .collection("threadActivity")
+                .shopCollection(session.shopId, "threadActivity")
                 .let { if (session.admin) it else it.whereEqualTo("ownerId", session.uid) }
                 .watch()
         val reads =
@@ -227,8 +236,8 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                 .mapNotNull { doc ->
                     val row = doc.data ?: return@mapNotNull null
                     val time = row.time(field)
-                    if (time > (seen[doc.id] ?: 0))
-                        DeskAlert(row.text("kind"), row.text("id"), time)
+                    if (time > (seen[scopedReadKey(session.shopId, doc.id)] ?: 0))
+                        DeskAlert(row.text("kind"), row.text("id"), time, session.shopId)
                     else null
                 }
                 .sortedByDescending { it.time }
@@ -237,7 +246,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
 
     suspend fun markRead(session: Session, kind: String, id: String) {
         if (session.manageShops) return
-        val key = threadKey(kind, id)
+        val key = scopedReadKey(session.shopId, threadKey(kind, id))
         if (BuildConfig.DEMO)
             saveLocal("seen/${session.uid}/$key", mapOf("seenAt" to System.currentTimeMillis()))
         else
@@ -250,15 +259,23 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                 .await()
     }
 
-    private fun activity(tx: Transaction, kind: String, id: String, owner: String, field: String) {
+    private fun activity(
+        tx: Transaction,
+        shopId: String,
+        kind: String,
+        id: String,
+        owner: String,
+        field: String,
+        scopedMetadata: Map<String, Any> = emptyMap(),
+    ) {
         tx.set(
-            firestore.collection("threadActivity").document(threadKey(kind, id)),
+            firestore.shopCollection(shopId, "threadActivity").document(threadKey(kind, id)),
             mapOf(
                 "kind" to kind,
                 "id" to id,
                 "ownerId" to owner,
                 field to FieldValue.serverTimestamp(),
-            ),
+            ) + if (shopId == NANO_SHOP) emptyMap() else scopedMetadata,
             SetOptions.merge(),
         )
     }
@@ -357,14 +374,17 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
         settings: ShopSettings = ShopSettings(),
         onProgress: (String, Float) -> Unit = { _, _ -> },
     ) {
-        require(!session.admin && service in offeredShopServices(settings)) {
+        require(
+            !session.admin && settings.acceptingOrders && service in offeredShopServices(settings)
+        ) {
             "Choose a service currently offered by the shop."
         }
         val custom = settings.customServices[service]
         require(quantity in 1..1000) { "Enter a quantity from 1 to 1000." }
         require(service != "tarpaulin" || size.isNotBlank()) { "Enter the dimensions and unit." }
         val ref =
-            if (BuildConfig.DEMO) null else firestore.collection("serviceRequests").document(id)
+            if (BuildConfig.DEMO) null
+            else firestore.shopCollection(session.shopId, "serviceRequests").document(id)
         if (
             ref?.get(Source.SERVER)?.await()?.exists() == true ||
                 (BuildConfig.DEMO && prefs.contains("request/$id"))
@@ -388,7 +408,8 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                 "createdAt" to timestamp(),
                 "updatedAt" to timestamp(),
                 "version" to 0L,
-            ) + (custom?.let { mapOf("serviceLabel" to it.name) } ?: emptyMap()) +
+            ) +
+                (custom?.let { mapOf("serviceLabel" to it.name) } ?: emptyMap()) +
                 if (back != null && isIdService(service) && sides == "Double-sided")
                     mapOf(
                         "designBack" to
@@ -407,6 +428,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                     { progress -> onProgress(pdf.name, progress) },
                     session.uid,
                     id,
+                    session.shopId,
                 )
             onProgress(pdf.name, 1f)
         }
@@ -481,12 +503,21 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
             saveLocal(refKey, previous + updates(previous))
             if (alert) localActivity("serviceRequests", current.id, current.ownerId, "shopAt")
         } else {
-            val doc = firestore.collection("serviceRequests").document(current.id)
+            val doc =
+                firestore.shopCollection(session.shopId, "serviceRequests").document(current.id)
             firestore
                 .runTransaction { tx ->
                     tx.update(doc, updates(checkNotNull(tx.get(doc).data)))
                     if (alert)
-                        activity(tx, "serviceRequests", current.id, current.ownerId, "shopAt")
+                        activity(
+                            tx,
+                            session.shopId,
+                            "serviceRequests",
+                            current.id,
+                            current.ownerId,
+                            "shopAt",
+                            mapOf("serviceVersion" to current.version + 1),
+                        )
                 }
                 .await()
         }
@@ -500,7 +531,9 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
         ownerId: String,
         enhanced: Boolean,
     ) {
-        check(!session.manageShops) { "Only the customer and assigned shop staff can send messages." }
+        check(!session.manageShops) {
+            "Only the customer and assigned shop staff can send messages."
+        }
         require(text.isNotBlank() && text.length <= 1000) {
             "Enter a message of up to 1,000 characters."
         }
@@ -516,26 +549,51 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
             saveLocal("message/$parent/$id/${UUID.randomUUID()}", values)
             if (enhanced) localActivity(parent, id, ownerId, field)
         } else {
-            val ref = firestore.collection(parent).document(id).collection("messages").document()
+            val ref =
+                firestore
+                    .shopCollection(session.shopId, parent)
+                    .document(id)
+                    .collection("messages")
+                    .document()
             firestore
                 .runTransaction { tx ->
                     if (!tx.get(ref).exists()) {
                         tx.set(ref, values)
-                        if (enhanced) activity(tx, parent, id, ownerId, field)
+                        if (enhanced)
+                            activity(
+                                tx,
+                                session.shopId,
+                                parent,
+                                id,
+                                ownerId,
+                                field,
+                                mapOf("messageId" to ref.id),
+                            )
                     }
                 }
                 .await()
         }
     }
 
-    suspend fun loadDesign(id: String, back: Boolean = false): File =
+    suspend fun loadDesign(id: String, back: Boolean = false, shopId: String = NANO_SHOP): File =
         if (BuildConfig.DEMO) documents.file(if (back) "$id-back" else id)
         else
-            HostedDocuments.downloadService(id, documents.file("design-${UUID.randomUUID()}"), back)
+            HostedDocuments.downloadService(
+                id,
+                documents.file("design-${UUID.randomUUID()}"),
+                back,
+                shopId,
+            )
 
-    suspend fun saveDesign(id: String, uri: Uri, context: Context, back: Boolean = false) =
+    suspend fun saveDesign(
+        id: String,
+        uri: Uri,
+        context: Context,
+        back: Boolean = false,
+        shopId: String = NANO_SHOP,
+    ) =
         withContext(Dispatchers.IO) {
-            val file = loadDesign(id, back)
+            val file = loadDesign(id, back, shopId)
             try {
                 checkNotNull(context.contentResolver.openOutputStream(uri)) {
                         "The destination is unavailable."

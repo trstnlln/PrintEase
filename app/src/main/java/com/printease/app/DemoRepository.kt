@@ -69,7 +69,10 @@ class DemoRepository(context: Context, private val documents: Documents) : ShopR
                 session =
                     if (admin)
                         Session(
-                            "demo-admin", "Nano Print Alangilan", "admin@demo.local", true,
+                            "demo-admin",
+                            "Nano Print Alangilan",
+                            "admin@demo.local",
+                            true,
                             manageShops = false,
                         )
                     else Session("demo-student", "Alex Reyes", "student@demo.local", false),
@@ -123,6 +126,7 @@ class DemoRepository(context: Context, private val documents: Documents) : ShopR
         options: PrintOptions,
         addons: List<String>?,
         attachments: List<AttachmentDraft>,
+        otherAddon: String?,
         progress: (Float) -> Unit,
     ) {
         options.requireBatchRanges(attachments)
@@ -135,6 +139,7 @@ class DemoRepository(context: Context, private val documents: Documents) : ShopR
                     prior.options == options &&
                         prior.attachments == extra &&
                         prior.review?.addons.orEmpty() == addons.orEmpty() &&
+                        prior.review?.otherAddon.orEmpty() == otherAddon.orEmpty() &&
                         prior.status !in listOf(OrderStatus.Cancelled, OrderStatus.Rejected)
                 ) {
                     "This request was already submitted or closed. Check Orders before creating a new request."
@@ -159,8 +164,16 @@ class DemoRepository(context: Context, private val documents: Documents) : ShopR
                 options,
                 pricing = settings.rates,
                 review =
-                    if (addons != null || needsPaperQuote(options.paper) || extra.isNotEmpty())
-                        OrderReview(addons = addons.orEmpty())
+                    if (
+                        addons != null ||
+                            !otherAddon.isNullOrBlank() ||
+                            needsPaperQuote(options.paper) ||
+                            extra.isNotEmpty()
+                    )
+                        OrderReview(
+                            addons = addons.orEmpty(),
+                            otherAddon = otherAddon?.trim()?.takeIf { it.isNotEmpty() },
+                        )
                     else null,
                 attachments = extra,
             )

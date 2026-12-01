@@ -1,5 +1,6 @@
 package com.printease.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,12 +8,30 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
+    private var notification by mutableStateOf<Pair<String, String>?>(null)
+
+    private fun readNotification(intent: Intent) {
+        val id = intent.getStringExtra("orderId") ?: return
+        val shop = intent.getStringExtra("shopId") ?: NANO_SHOP
+        if (validShopId(shop) && id.matches(Regex("[A-Za-z0-9_-]{1,128}"))) {
+            notification = shop to id
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readNotification(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        readNotification(intent)
         val appearance = getSharedPreferences("printease-appearance", MODE_PRIVATE)
         setContent {
             var preference by remember {
@@ -29,8 +48,18 @@ class MainActivity : ComponentActivity() {
             }
             PrintEaseTheme(dark = dark) {
                 val model: PrintViewModel = viewModel()
-                LaunchedEffect(intent.getStringExtra("orderId")) {
-                    intent.getStringExtra("orderId")?.let { model.openOrder(it) }
+                val state by model.shop.collectAsStateWithLifecycle()
+                LaunchedEffect(notification, state.session, state.shops) {
+                    val (shop, order) = notification ?: return@LaunchedEffect
+                    val session = state.session ?: return@LaunchedEffect
+                    if (session.admin) notification = null
+                    else if (session.shopId == shop || state.shops.any { it.id == shop }) {
+                        if (session.shopId != shop) model.selectShop(shop, "orders")
+                        if (model.shop.value.session?.shopId == shop) {
+                            model.openOrder(order)
+                            notification = null
+                        }
+                    }
                 }
                 PrintEase(
                     model,

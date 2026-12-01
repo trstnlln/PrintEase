@@ -72,18 +72,28 @@ internal class NativeOrderHistory {
             return Page(current + page, null, offset)
         }
         if (request.isNotEmpty()) {
-            val found = db.collection("orders").document(request).get(Source.SERVER).await()
+            val found =
+                db.shopCollection(session.shopId, "orders")
+                    .document(request)
+                    .get(Source.SERVER)
+                    .await()
             return Page(
-                listOfNotNull(found.data?.let { PrintOrder.fromMap(found.id, it) }
-                    ?.takeIf { !session.admin || !it.status.active }),
+                listOfNotNull(
+                    found.data
+                        ?.let { PrintOrder.fromMap(found.id, it, session.shopId) }
+                        ?.takeIf { !session.admin || !it.status.active }
+                ),
                 null,
                 -1,
             )
         }
-        var query: Query = db.collection("orders")
+        var query: Query = db.shopCollection(session.shopId, "orders")
         query =
             if (session.admin)
-                query.whereIn("status", OrderStatus.entries.filterNot { it.active }.map { it.label })
+                query.whereIn(
+                    "status",
+                    OrderStatus.entries.filterNot { it.active }.map { it.label },
+                )
             else query.whereEqualTo("ownerId", session.uid)
         if (start != null) query = query.whereGreaterThanOrEqualTo("createdAt", start)
         if (end != null) query = query.whereLessThan("createdAt", end)
@@ -92,7 +102,8 @@ internal class NativeOrderHistory {
         val documents = query.limit(26).get(Source.SERVER).await().documents
         val page =
             documents.take(25).mapNotNull { doc ->
-                runCatching { PrintOrder.fromMap(doc.id, requireNotNull(doc.data)) }.getOrNull()
+                runCatching { PrintOrder.fromMap(doc.id, requireNotNull(doc.data), session.shopId) }
+                    .getOrNull()
             }
         return Page(
             previous?.rows.orEmpty() + page,
@@ -101,12 +112,13 @@ internal class NativeOrderHistory {
         )
     }
 
-    fun observe(id: String): Flow<PrintOrder?> = callbackFlow {
+    fun observe(id: String, shopId: String = NANO_SHOP): Flow<PrintOrder?> = callbackFlow {
         val listener =
-            db.collection("orders").document(id).addSnapshotListener { snapshot, error ->
+            db.shopCollection(shopId, "orders").document(id).addSnapshotListener { snapshot, error
+                ->
                 if (error != null) close(error)
                 else if (snapshot != null)
-                    trySend(snapshot.data?.let { PrintOrder.fromMap(id, it) })
+                    trySend(snapshot.data?.let { PrintOrder.fromMap(id, it, shopId) })
             }
         awaitClose { listener.remove() }
     }

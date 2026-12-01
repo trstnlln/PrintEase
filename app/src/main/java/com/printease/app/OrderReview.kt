@@ -33,21 +33,21 @@ data class OrderReview(
     val otherAddon: String? = null,
 ) {
     init {
+        require(otherAddon == null || otherAddon.length <= 300)
         require(
             addons.distinct().size == addons.size &&
                 addons.all { id -> PrintAddon.entries.any { it.key == id } }
         )
     }
 
-    fun toMap(): Map<String, Any?> =
-        buildMap {
-            put("stage", stage.key)
-            put("version", version)
-            put("addons", addons)
-            put("note", note)
-            put("quote", quote)
-            otherAddon?.let { put("otherAddon", it) }
-        }
+    fun toMap(): Map<String, Any?> = buildMap {
+        put("stage", stage.key)
+        put("version", version)
+        put("addons", addons)
+        put("note", note)
+        put("quote", quote)
+        otherAddon?.let { put("otherAddon", it) }
+    }
 
     companion object {
         fun fromMap(map: Map<*, *>): OrderReview =

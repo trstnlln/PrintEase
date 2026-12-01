@@ -2,7 +2,6 @@ package com.printease.app.shop
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -12,25 +11,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.printease.app.*
 import com.printease.app.R
-
-private val nanoPrintServices =
-    listOf(
-        "Print & edit",
-        "Photocopy",
-        "Bookbind",
-        "Scan",
-        "Tarpapel",
-        "Laminate",
-        "Rush ID",
-        "Vellum / Magazine",
-        "Tarpaulin layout & CAD",
-        "Brochure & Booklet",
-    )
 
 @Composable
 fun ShopCard(
@@ -38,24 +25,39 @@ fun ShopCard(
     modifier: Modifier = Modifier,
     onEdit: (() -> Unit)? = null,
     stackActions: Boolean = false,
+    onRequestService: (() -> Unit)? = null,
+    media: ShopMedia? = null,
 ) {
     val context = LocalContext.current
+    val services = offeredShopServices(settings)
     val isNanoPrint = settings.name in listOf("Nano Print Alangilan", "Nano Alangilan")
+    val isGigaPrint = settings.name.startsWith("GigaPrint", ignoreCase = true)
+    val logo =
+        when {
+            isNanoPrint -> R.drawable.nano_print_alangilan
+            isGigaPrint -> R.drawable.gigaprint_alangilan
+            else -> null
+        }
     var showServices by rememberSaveable(settings.name) { mutableStateOf(false) }
     Panel(modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(
                 color =
-                    if (isNanoPrint) Color.White else MaterialTheme.colorScheme.primaryContainer,
+                    if (logo != null) Color.White else MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(14.dp),
             ) {
-                if (isNanoPrint)
-                    Image(
-                        painterResource(R.drawable.nano_print_alangilan),
+                val photo = media?.photoUrl?.takeIf { it.isNotBlank() }
+                if (logo != null || photo != null) {
+                    val fallback = logo?.let { painterResource(it) }
+                    AsyncImage(
+                        model = photo ?: logo,
+                        placeholder = fallback,
+                        error = fallback,
                         contentDescription = null,
                         modifier = Modifier.size(80.dp),
+                        contentScale = ContentScale.Fit,
                     )
-                else
+                } else
                     Icon(
                         Icons.Default.Storefront,
                         null,
@@ -97,8 +99,13 @@ fun ShopCard(
                         "printing shops near BSU Alangilan"
                     else "${settings.name} ${settings.address}"
                 val mapsUrl =
-                    if (isNanoPrint) "https://maps.app.goo.gl/gBCZetYJyz46RoeQ9"
-                    else "https://www.google.com/maps/search/?api=1&query=${Uri.encode(query)}"
+                    media?.mapUrl?.takeIf { it.isNotBlank() }
+                        ?: when {
+                            isNanoPrint -> "https://maps.app.goo.gl/UeGzZ8LD94jHZWJeA"
+                            isGigaPrint -> "https://maps.app.goo.gl/RKDj8ww6rQ9PbFXH9"
+                            else ->
+                                "https://www.google.com/maps/search/?api=1&query=${Uri.encode(query)}"
+                        }
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(mapsUrl)))
                 }
@@ -170,7 +177,16 @@ fun ShopCard(
                 }
             }
         }
-        if (isNanoPrint) {
+        onRequestService?.let {
+            PressOutlinedButton(
+                onClick = it,
+                enabled = settings.acceptingOrders && services.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text("Request a service")
+            }
+        }
+        if (services.isNotEmpty()) {
             HorizontalDivider()
             PressTextButton(
                 onClick = { showServices = !showServices },
@@ -181,14 +197,13 @@ fun ShopCard(
                 Icon(if (showServices) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
             }
             if (showServices) {
-                Text(
-                    "Send PDF print requests in PrintEase. For other services and prices, contact the shop.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    nanoPrintServices.forEach { service ->
-                        Text("•  $service", style = MaterialTheme.typography.bodyMedium)
+                    services.forEach { (id, name) ->
+                        val price =
+                            settings.customServices[id]?.price ?: settings.serviceCatalog?.get(id)
+                        val detail =
+                            if (price != null && price > 0) "$name · from ${pesos(price)}" else name
+                        Text(detail, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }

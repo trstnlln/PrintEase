@@ -140,6 +140,7 @@ object PickupAlerts {
         orderId: String,
         stage: ReviewStage? = null,
         version: Long? = null,
+        shopId: String = NANO_SHOP,
     ) {
         if (
             BuildConfig.DEMO ||
@@ -149,9 +150,10 @@ object PickupAlerts {
                 owner(context) != ownerId
         )
             return
+        val orderKey = scopedReadKey(shopId, orderId)
         val delivered =
-            if (stage == null) "seen:$ownerId:$orderId"
-            else "seen:$ownerId:$orderId:${stage.key}:$version"
+            if (stage == null) "seen:$ownerId:$orderKey"
+            else "seen:$ownerId:$orderKey:${stage.key}:$version"
         val (title, message) =
             when (stage) {
                 ReviewStage.Quoted ->
@@ -172,11 +174,12 @@ object PickupAlerts {
         val intent =
             Intent(context, MainActivity::class.java)
                 .putExtra("orderId", orderId)
+                .putExtra("shopId", shopId)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending =
             PendingIntent.getActivity(
                 context,
-                orderId.hashCode(),
+                orderKey.hashCode(),
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -189,7 +192,7 @@ object PickupAlerts {
                 .setAutoCancel(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .build()
-        manager.notify(orderId.hashCode(), notification)
+        manager.notify(orderKey.hashCode(), notification)
     }
 }
 
@@ -220,38 +223,80 @@ class PickupWorker(context: Context, parameters: WorkerParameters) :
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return Result.success()
         if (PickupAlerts.owner(context) != uid) return Result.success()
         return try {
-            val snapshot =
-                withTimeout(25000) {
-                    FirebaseFirestore.getInstance()
-                        .collection("orders")
-                        .whereEqualTo("ownerId", uid)
-                        .orderBy(
-                            "createdAt",
-                            com.google.firebase.firestore.Query.Direction.DESCENDING,
-                        )
-                        .limit(100)
-                        .get(com.google.firebase.firestore.Source.SERVER)
-                        .await()
+            val db = FirebaseFirestore.getInstance()
+            val shopIds =
+                withTimeout(15000) {
+                    val shops =
+                        db.collection("shops")
+                            .get(com.google.firebase.firestore.Source.SERVER)
+                            .await()
+                    (shops.documents.map { it.id }.filter(::validShopId) + NANO_SHOP).toSet()
                 }
-            snapshot.documents.forEach { document ->
-                val status = document.getString("status")
-                if (status == OrderStatus.Ready.label) {
-                    PickupAlerts.show(context, uid, document.id)
-                } else if (status == OrderStatus.Pending.label) {
-                    val stage =
-                        when (document.getString("review.stage")) {
-                            ReviewStage.Quoted.key -> ReviewStage.Quoted
-                            ReviewStage.Correction.key -> ReviewStage.Correction
-                            else -> null
+            val retry = supervisorScope {
+                shopIds
+                    .map { shopId ->
+                        async {
+                            try {
+                                val snapshot =
+                                    withTimeout(15000) {
+                                        db.shopCollection(shopId, "orders")
+                                            .whereEqualTo("ownerId", uid)
+                                            .orderBy(
+                                                "createdAt",
+                                                com.google.firebase.firestore.Query.Direction
+                                                    .DESCENDING,
+                                            )
+                                            .limit(100)
+                                            .get(com.google.firebase.firestore.Source.SERVER)
+                                            .await()
+                                    }
+                                snapshot.documents.forEach { document ->
+                                    when (document.getString("status")) {
+                                        OrderStatus.Ready.label ->
+                                            PickupAlerts.show(
+                                                context,
+                                                uid,
+                                                document.id,
+                                                shopId = shopId,
+                                            )
+                                        OrderStatus.Pending.label -> {
+                                            val stage =
+                                                when (document.getString("review.stage")) {
+                                                    ReviewStage.Quoted.key -> ReviewStage.Quoted
+                                                    ReviewStage.Correction.key ->
+                                                        ReviewStage.Correction
+                                                    else -> null
+                                                }
+                                            val version = document.getLong("review.version")
+                                            if (stage != null && version != null) {
+                                                PickupAlerts.show(
+                                                    context,
+                                                    uid,
+                                                    document.id,
+                                                    stage,
+                                                    version,
+                                                    shopId,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                false
+                            } catch (error: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                true
+                            } catch (_: Exception) {
+                                true
+                            }
                         }
-                    val version = document.getLong("review.version")
-                    if (stage != null && version != null)
-                        PickupAlerts.show(context, uid, document.id, stage, version)
-                }
+                    }
+                    .awaitAll()
+                    .any { it }
             }
-            Result.success()
+            if (retry) Result.retry() else Result.success()
         } catch (e: CancellationException) {
-            throw e
+            currentCoroutineContext().ensureActive()
+            Result.retry()
         } catch (_: Exception) {
             Result.retry()
         }

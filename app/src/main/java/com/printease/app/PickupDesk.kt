@@ -57,15 +57,15 @@ internal class NativePickup(context: Context) {
 
     private fun key(kind: String, id: String, record: String) = "$kind/$id/$record"
 
-    private fun ref(kind: String, id: String, record: String) =
-        db.document(key(kind, id, "pickup/$record"))
+    private fun ref(shopId: String, kind: String, id: String, record: String) =
+        db.shopCollection(shopId, kind).document(id).collection("pickup").document(record)
 
     suspend fun code(session: Session, kind: String, id: String): String {
         check(!session.admin)
         val code =
             CharArray(PICKUP_CODE_LENGTH) { alphabet[random.nextInt(alphabet.length)] }
                 .concatToString()
-        val cache = key(kind, id, "code/${session.uid}")
+        val cache = scopedReadKey(session.shopId, key(kind, id, "code/${session.uid}"))
         if (BuildConfig.DEMO) {
             prefs.getString(cache, null)?.let {
                 return it
@@ -73,7 +73,7 @@ internal class NativePickup(context: Context) {
             prefs.edit().putString(cache, code).apply()
             return code
         }
-        val record = ref(kind, id, "secret")
+        val record = ref(session.shopId, kind, id, "secret")
         return try {
             val current =
                 db.runTransaction { tx ->
@@ -108,14 +108,15 @@ internal class NativePickup(context: Context) {
             val amount = requireNotNull(total).also { require(it in 1L..200000000L) }
             completeDemo()
             val key = key(kind, id, "payment")
-            prefs.edit()
+            prefs
+                .edit()
                 .putLong("$key/amount", amount)
                 .putLong("$key/time", System.currentTimeMillis())
                 .apply()
             changes.value++
             return
         }
-        val target = db.document("$kind/$id")
+        val target = db.shopCollection(session.shopId, kind).document(id)
         try {
             db.runTransaction { tx ->
                     val snapshot = tx.get(target)
@@ -143,22 +144,27 @@ internal class NativePickup(context: Context) {
                             )
                         }
                     tx.set(
-                        ref(kind, id, "proof"),
+                        ref(session.shopId, kind, id, "proof"),
                         mapOf(
                             "code" to code,
                             "verifiedAt" to FieldValue.serverTimestamp(),
                             "staffId" to session.uid,
                         ),
                     )
-                    val amount = if (kind == "orders")
-                        snapshot.getLong("review.quote") ?: snapshot.getLong("estimatedCost")
-                    else snapshot.getLong("quote")
+                    val amount =
+                        if (kind == "orders")
+                            snapshot.getLong("review.quote") ?: snapshot.getLong("estimatedCost")
+                        else snapshot.getLong("quote")
                     require(amount != null && amount in 1L..200000000L) {
                         "This request has no valid total to record at pickup."
                     }
                     tx.set(
-                        ref(kind, id, "payment"),
-                        mapOf("amount" to amount, "paidAt" to FieldValue.serverTimestamp(), "staffId" to session.uid),
+                        ref(session.shopId, kind, id, "payment"),
+                        mapOf(
+                            "amount" to amount,
+                            "paidAt" to FieldValue.serverTimestamp(),
+                            "staffId" to session.uid,
+                        ),
                     )
                     tx.update(target, updates)
                 }
@@ -170,7 +176,7 @@ internal class NativePickup(context: Context) {
         }
     }
 
-    fun payments(kind: String, id: String): Flow<CounterPayment?> {
+    fun payments(kind: String, id: String, shopId: String = NANO_SHOP): Flow<CounterPayment?> {
         if (BuildConfig.DEMO)
             return changes.map {
                 val key = key(kind, id, "payment")
@@ -179,7 +185,7 @@ internal class NativePickup(context: Context) {
             }
         return callbackFlow {
             val subscription =
-                ref(kind, id, "payment").addSnapshotListener { record, error ->
+                ref(shopId, kind, id, "payment").addSnapshotListener { record, error ->
                     if (error != null) close(error)
                     else if (record != null)
                         trySend(
@@ -194,8 +200,6 @@ internal class NativePickup(context: Context) {
             awaitClose { subscription.remove() }
         }
     }
-
-
 }
 
 @Composable
@@ -226,7 +230,7 @@ internal fun PickupPanel(
             if (!session.admin && ready) code = pickup.code(session, kind, id)
             if (completed)
                 pickup
-                    .payments(kind, id)
+                    .payments(kind, id, session.shopId)
                     .catch { failure = friendlyError(it as? Exception ?: Exception(it)) }
                     .collect { payment = it }
         } catch (error: CancellationException) {
@@ -301,7 +305,15 @@ internal fun PickupPanel(
                         busy = true
                         scope.launch {
                             try {
-                                pickup.verify(session, kind, id, input, version, total, completeDemo)
+                                pickup.verify(
+                                    session,
+                                    kind,
+                                    id,
+                                    input,
+                                    version,
+                                    total,
+                                    completeDemo,
+                                )
                                 dialog = false
                             } catch (error: CancellationException) {
                                 throw error

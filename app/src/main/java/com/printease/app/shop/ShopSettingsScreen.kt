@@ -22,6 +22,9 @@ fun ShopSettingsContent(
     retentionAvailable: Boolean = false,
     scheduleAvailable: Boolean = false,
     stockAvailable: Boolean = false,
+    onStaff: (() -> Unit)? = null,
+    onMedia: (() -> Unit)? = null,
+    onArchive: (() -> Unit)? = null,
     onSave: (ShopSettings) -> Unit,
 ) {
     // Keep an editing snapshot. A concurrent save is rejected by the repository version check.
@@ -63,13 +66,17 @@ fun ShopSettingsContent(
                 }
                 .getOrNull()
     var customServices by remember {
-        mutableStateOf(settings.customServices.mapValues { (_, service) ->
-            service.name to service.price.takeIf { it > 0 }?.toString().orEmpty()
-        })
+        mutableStateOf(
+            settings.customServices.mapValues { (_, service) ->
+                service.name to service.price.takeIf { it > 0 }?.toString().orEmpty()
+            }
+        )
     }
-    val servicesValid = customServices.values.all { (label, price) ->
-        label.isNotBlank() && (price.isBlank() || price.toLongOrNull() in 0L..MAX_SERVICE_STARTING_PRICE)
-    }
+    val servicesValid =
+        customServices.values.all { (label, price) ->
+            label.isNotBlank() &&
+                (price.isBlank() || price.toLongOrNull() in 0L..MAX_SERVICE_STARTING_PRICE)
+        }
     val version = rememberSaveable { settings.version }
     val valid =
         name.trim().length in 2..100 &&
@@ -82,7 +89,27 @@ fun ShopSettingsContent(
                 (email.length <= 254 &&
                     android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches())) &&
             validFacebookUrl(facebook.trim()) &&
-            servicesValid && (!scheduleAvailable || !scheduleOn || schedule != null)
+            servicesValid &&
+            (!scheduleAvailable || !scheduleOn || schedule != null)
+    var confirmArchive by remember { mutableStateOf(false) }
+    if (confirmArchive && onArchive != null) {
+        AlertDialog(
+            onDismissRequest = { confirmArchive = false },
+            title = { Text("Archive ${settings.name}?") },
+            text = {
+                Text("The shop will stop accepting requests. Existing records stay in History.")
+            },
+            confirmButton = {
+                TextButton({
+                    confirmArchive = false
+                    onArchive()
+                }) {
+                    Text("Archive shop")
+                }
+            },
+            dismissButton = { TextButton({ confirmArchive = false }) { Text("Cancel") } },
+        )
+    }
     Column(
         Modifier.widthIn(max = 700.dp)
             .fillMaxSize()
@@ -90,6 +117,26 @@ fun ShopSettingsContent(
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        if (onStaff != null) {
+            PressOutlinedButton(onStaff, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Manage staff access")
+            }
+        }
+        if (onMedia != null) {
+            PressOutlinedButton(onMedia, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Edit shop photo and location")
+            }
+        }
+        if (onArchive != null) {
+            PressOutlinedButton(
+                { confirmArchive = true },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Archive shop")
+            }
+        }
+
         Eyebrow("YOUR SHOP, YOUR WAY")
         Text("Shop settings", style = MaterialTheme.typography.headlineLarge)
         Text(
@@ -196,7 +243,10 @@ fun ShopSettingsContent(
                 key(slot) {
                     OutlinedTextField(
                         service.first,
-                        { customServices = customServices + (slot to (it.take(60) to service.second)) },
+                        {
+                            customServices =
+                                customServices + (slot to (it.take(60) to service.second))
+                        },
                         label = { Text("Service name") },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !busy,
@@ -204,7 +254,11 @@ fun ShopSettingsContent(
                     )
                     OutlinedTextField(
                         service.second,
-                        { customServices = customServices + (slot to (service.first to it.filter(Char::isDigit).take(7))) },
+                        {
+                            customServices =
+                                customServices +
+                                    (slot to (service.first to it.filter(Char::isDigit).take(7)))
+                        },
                         label = { Text("Starting price (optional)") },
                         prefix = { Text("₱") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -219,14 +273,18 @@ fun ShopSettingsContent(
             }
             val freeSlot = customServiceSlots.firstOrNull { it !in customServices }
             if (freeSlot != null) {
-                PressOutlinedButton({
-                    customServices = customServices + (freeSlot to ("" to ""))
-                }, enabled = !busy) { Text("Add service") }
+                PressOutlinedButton(
+                    { customServices = customServices + (freeSlot to ("" to "")) },
+                    enabled = !busy,
+                ) {
+                    Text("Add service")
+                }
             }
-            if (!servicesValid) Text(
-                "Enter a service name and a whole-peso price up to ₱1,000,000.",
-                color = MaterialTheme.colorScheme.error,
-            )
+            if (!servicesValid)
+                Text(
+                    "Enter a service name and a whole-peso price up to ₱1,000,000.",
+                    color = MaterialTheme.colorScheme.error,
+                )
         }
         if (scheduleAvailable)
             Panel(Modifier.fillMaxWidth()) {
@@ -394,9 +452,13 @@ fun ShopSettingsContent(
                         schedule,
                         paperStock,
                         serviceCatalog = settings.serviceCatalog,
-                        customServices = customServices.mapValues { (_, service) ->
-                            CustomShopService(service.first.trim(), service.second.toLongOrNull() ?: 0)
-                        },
+                        customServices =
+                            customServices.mapValues { (_, service) ->
+                                CustomShopService(
+                                    service.first.trim(),
+                                    service.second.toLongOrNull() ?: 0,
+                                )
+                            },
                     )
                 )
             },
