@@ -1,14 +1,22 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function admin() { return request.auth != null && request.auth.token.get('admin', false) == true; }
+    function admin() {
+      let role = /databases/(default)/documents/admins/$(request.auth.uid);
+      return request.auth.token.get('admin', false) == true
+        || (firestore.exists(role) && firestore.get(role).data.get('enabled', false) == true);
+    }
+    function nanoStaff() {
+      let assignment = /databases/(default)/documents/shopStaff/$(request.auth.uid);
+      return firestore.exists(assignment) && firestore.get(assignment).data.shopId == 'nano';
+    }
     match /documents/{uid}/{file} {
-      allow read: if request.auth != null && (request.auth.uid == uid || admin());
+      allow read: if request.auth != null && !admin() && (request.auth.uid == uid || nanoStaff());
       allow create: if request.auth != null && request.auth.uid == uid && !admin()
         && file.matches('^[A-Za-z0-9-]+[.]pdf$')
         && request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType == 'application/pdf';
-      allow delete: if admin();
+      allow delete: if request.auth != null && !admin() && nanoStaff();
       allow update: if false;
     }
   }

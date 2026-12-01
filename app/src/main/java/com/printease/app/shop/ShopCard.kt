@@ -25,7 +25,6 @@ private val nanoPrintServices =
         "Bookbind",
         "Scan",
         "Tarpapel",
-        "School supplies",
         "Laminate",
         "Rush ID",
         "Vellum / Magazine",

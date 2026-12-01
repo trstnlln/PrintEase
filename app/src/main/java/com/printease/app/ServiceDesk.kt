@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -32,13 +33,19 @@ internal val shopServices =
         "bookbind" to "Bookbind",
         "scan" to "Scan",
         "tarpapel" to "Tarpapel",
-        "school-supplies" to "School supplies",
         "laminate" to "Laminate",
         "rush-id" to "Rush ID",
         "vellum-magazine" to "Vellum / Magazine",
         "tarpaulin" to "Tarpaulin layout & CAD",
         "brochure-booklet" to "Brochure & Booklet",
     )
+internal fun shopServiceName(service: String) =
+    if (service == "school-supplies") "School supplies" else shopServices[service].orEmpty()
+
+internal fun offeredShopServices(settings: ShopSettings): Map<String, String> =
+    shopServices.filterKeys { settings.serviceCatalog?.containsKey(it) != false } +
+        settings.customServices.mapValues { it.value.name }
+
 internal val serviceQuoteStates = setOf("Submitted", "Quoted", "Declined")
 internal val serviceNextStatus =
     mapOf(
@@ -68,6 +75,7 @@ internal data class ServiceRequest(
     val createdAt: Long,
     val updatedAt: Long,
     val version: Long,
+    val serviceLabel: String = "",
 )
 
 internal data class ServiceQuote(val serviceFee: Long, val extrasFee: Long, val pickupAt: Long) {
@@ -139,8 +147,9 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
             }
         }
 
-    fun messages(parent: String, id: String, count: Long = 100): Flow<List<DeskMessage>> =
-        if (BuildConfig.DEMO)
+    fun messages(session: Session, parent: String, id: String, count: Long = 100): Flow<List<DeskMessage>> =
+        if (session.manageShops) flowOf(emptyList())
+        else if (BuildConfig.DEMO)
             changes.map {
                 localRows("message/$parent/$id/")
                     .map { (key, map) -> message(key, map) }
@@ -189,6 +198,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
     private fun threadKey(kind: String, id: String) = "$kind--$id"
 
     fun alerts(session: Session): Flow<List<DeskAlert>> {
+        if (session.manageShops) return flowOf(emptyList())
         val field = if (session.admin) "customerAt" else "shopAt"
         if (BuildConfig.DEMO)
             return changes.map {
@@ -226,6 +236,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
     }
 
     suspend fun markRead(session: Session, kind: String, id: String) {
+        if (session.manageShops) return
         val key = threadKey(kind, id)
         if (BuildConfig.DEMO)
             saveLocal("seen/${session.uid}/$key", mapOf("seenAt" to System.currentTimeMillis()))
@@ -343,9 +354,13 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
         sides: String,
         design: PdfFile?,
         back: PdfFile? = null,
+        settings: ShopSettings = ShopSettings(),
         onProgress: (String, Float) -> Unit = { _, _ -> },
     ) {
-        require(!session.admin && service in shopServices)
+        require(!session.admin && service in offeredShopServices(settings)) {
+            "Choose a service currently offered by the shop."
+        }
+        val custom = settings.customServices[service]
         require(quantity in 1..1000) { "Enter a quantity from 1 to 1000." }
         require(service != "tarpaulin" || size.isNotBlank()) { "Enter the dimensions and unit." }
         val ref =
@@ -373,7 +388,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
                 "createdAt" to timestamp(),
                 "updatedAt" to timestamp(),
                 "version" to 0L,
-            ) +
+            ) + (custom?.let { mapOf("serviceLabel" to it.name) } ?: emptyMap()) +
                 if (back != null && isIdService(service) && sides == "Double-sided")
                     mapOf(
                         "designBack" to
@@ -485,6 +500,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
         ownerId: String,
         enhanced: Boolean,
     ) {
+        check(!session.manageShops) { "Only the customer and assigned shop staff can send messages." }
         require(text.isNotBlank() && text.length <= 1000) {
             "Enter a message of up to 1,000 characters."
         }
@@ -572,6 +588,7 @@ internal class ServiceDesk(context: Context, private val documents: Documents) {
             data.time("createdAt"),
             data.time("updatedAt"),
             data.number("version") ?: 0L,
+            data.text("serviceLabel"),
         )
 
     private fun message(id: String, data: Map<String, Any?>) =

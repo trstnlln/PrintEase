@@ -76,6 +76,15 @@ data class PrintRates(val bw: Long = 2, val color: Long = 10, val legalExtra: Lo
     }
 }
 
+val customServiceSlots = (1..8).map { "custom-$it" }
+const val MAX_SERVICE_STARTING_PRICE = 1_000_000L
+
+data class CustomShopService(val name: String, val price: Long) {
+    init {
+        require(name.isNotBlank() && name.length <= 60 && price in 0L..MAX_SERVICE_STARTING_PRICE)
+    }
+}
+
 data class ShopSettings(
     val name: String = "Nano Print Alangilan",
     val address: String = "Neptune St., Golden Country Homes, Alangilan, Batangas City",
@@ -90,6 +99,8 @@ data class ShopSettings(
     val ratesConfirmed: Boolean = false,
     val pickupSchedule: PickupSchedule? = null,
     val paperStock: PaperStock = PaperStock(),
+    val serviceCatalog: Map<String, Long>? = null,
+    val customServices: Map<String, CustomShopService> = emptyMap(),
 ) {
     init {
         require(
@@ -104,6 +115,7 @@ data class ShopSettings(
                     Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(contactEmail.trim()))
         )
         require(validFacebookUrl(facebookUrl))
+        require(customServices.keys.all { it in customServiceSlots })
     }
 
     fun toMap(): Map<String, Any> =
@@ -121,7 +133,13 @@ data class ShopSettings(
         ) +
             (pickupSchedule?.let { mapOf("pickupSchedule" to it.toMap()) } ?: emptyMap()) +
             (if (paperStock == PaperStock()) emptyMap()
-            else mapOf("paperStock" to paperStock.toMap()))
+            else mapOf("paperStock" to paperStock.toMap())) +
+            (serviceCatalog?.let { mapOf("serviceCatalog" to it) } ?: emptyMap()) +
+            (if (customServices.isEmpty()) emptyMap() else mapOf(
+                "customServices" to customServices.mapValues { (_, service) ->
+                    mapOf("name" to service.name, "price" to service.price)
+                }
+            ))
 
     companion object {
         fun fromMap(m: Map<String, Any?>?) =
@@ -155,6 +173,16 @@ data class ShopSettings(
                     m["ratesConfirmed"] as? Boolean ?: false,
                     (m["pickupSchedule"] as? Map<*, *>)?.let(PickupSchedule::fromMap),
                     PaperStock.fromMap(m["paperStock"] as? Map<*, *>),
+                    (m["serviceCatalog"] as? Map<*, *>)?.entries?.mapNotNull { (id, price) ->
+                        if (id is String && price is Number) id to price.toLong() else null
+                    }?.toMap(),
+                    (m["customServices"] as? Map<*, *>)?.entries?.mapNotNull { (id, value) ->
+                        if (id !is String || id !in customServiceSlots) return@mapNotNull null
+                        val entry = value as? Map<*, *> ?: return@mapNotNull null
+                        val name = entry["name"] as? String ?: return@mapNotNull null
+                        val price = (entry["price"] as? Number)?.toLong() ?: return@mapNotNull null
+                        runCatching { id to CustomShopService(name, price) }.getOrNull()
+                    }?.toMap().orEmpty(),
                 )
     }
 }

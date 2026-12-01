@@ -29,7 +29,8 @@ fun ReviewPanel(
         rememberSaveable(order.id, version) {
             mutableStateOf(
                 review?.quote?.toString()
-                    ?: if (needsPaperQuote(order.options.paper) || order.attachments.isNotEmpty())
+                    ?: if (needsPaperQuote(order.options.paper) || order.attachments.isNotEmpty() ||
+                        !review?.otherAddon.isNullOrBlank())
                         ""
                     else order.total.toString()
             )
@@ -78,6 +79,7 @@ fun ReviewPanel(
             Text(stage.title, style = MaterialTheme.typography.titleLarge)
             review?.quote?.let { Text(pesos(it), style = MaterialTheme.typography.headlineMedium) }
             if (requested.isNotEmpty()) Text("Requested add-ons · $requested")
+            review?.otherAddon?.takeIf { it.isNotBlank() }?.let { Text("Other add-on · $it") }
             if (review?.note?.isNotBlank() == true) Text(review.note)
             if (pending) Text(message, style = MaterialTheme.typography.bodyMedium)
             if (pending && admin && available) {

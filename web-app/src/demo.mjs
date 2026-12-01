@@ -33,7 +33,7 @@ class DemoBackend {
   async refresh() {
     const orders = await db.all("orders");
     this.settings = validateShop((await db.get("settings", "shop-details"))?.value || defaultShop());
-    this.change({ session: this.session, settings: this.settings, settingsError: null, queueStatus: queueStatus(orders), orders: orders.filter((o) => this.session && (this.session.admin || o.ownerId === this.session.uid)), cached: false, syncError: null, reviewAvailable: true, paperSizesAvailable: true, printToolsAvailable: true, ready: true });
+    this.change({ session: this.session, settings: this.settings, settingsError: null, queueStatus: queueStatus(orders), orders: orders.filter((o) => this.session && (this.session.admin || o.ownerId === this.session.uid)), cached: false, syncError: null, reviewAvailable: true, customAddonsAvailable: true, paperSizesAvailable: true, printToolsAvailable: true, ready: true });
   }
   async signOut() {
     this.session = null;
@@ -44,10 +44,13 @@ class DemoBackend {
     if (!this.session) throw new Error("Sign in first.");
     requireBatchRanges(draft);
     const attachments = attachmentEntries(draft.attachments);
+    const review = draft.addons != null || requiresPaperQuote(draft.options.paper) || attachments.length || draft.otherAddon?.trim()
+      ? newReview(draft.addons ?? [], draft.otherAddon) : null;
     await db.transact(["settings", "orders", "files"], async (tx) => {
       const store = tx.objectStore("orders"), prior = await db.request(store.get(draft.id));
       if (prior) {
-        if (["Cancelled", "Rejected"].includes(prior.status) || !sameOptions(prior.options, draft.options) || !sameAttachments(prior.attachments, attachments)) throw new Error("This request was already submitted or closed. Check Orders before creating a new request.");
+        if (["Cancelled", "Rejected"].includes(prior.status) || !sameOptions(prior.options, draft.options) || !sameAttachments(prior.attachments, attachments) ||
+           (prior.review?.otherAddon ?? "") !== (review?.otherAddon ?? "")) throw new Error("This request was already submitted or closed. Check Orders before creating a new request.");
         return;
       }
       const shop = (await db.request(tx.objectStore("settings").get("shop-details")))?.value || defaultShop();
@@ -55,7 +58,7 @@ class DemoBackend {
       if (requestOutOfStock(draft, shop)) throw new Error("A selected paper size is out of stock. Choose a different size.");
       if (shop.version !== this.settings.version) throw new Error("Shop details changed. Review your updated total and try again.");
       const order = makeOrder(draft.id, this.session, draft.pdf, draft.options, shop.rates);
-      if (draft.addons != null || requiresPaperQuote(draft.options.paper) || attachments.length) order.review = newReview(draft.addons ?? []);
+      if (review) order.review = review;
       if (attachments.length) order.attachments = attachments;
       if (requiresPaperQuote(draft.options.paper) || attachments.length) order.estimatedCost = 0;
       store.put(order);

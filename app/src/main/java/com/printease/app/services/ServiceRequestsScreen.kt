@@ -22,14 +22,15 @@ internal fun ServiceRequestsContent(
     desk: ServiceDesk,
     documents: Documents,
     session: Session,
-    accepting: Boolean,
-    shopName: String,
+    settings: ShopSettings,
     enhanced: Boolean,
     alerts: List<DeskAlert>,
     selectedRequest: String,
     pickup: NativePickup,
     securePickup: Boolean,
 ) {
+    val accepting = settings.acceptingOrders
+    val shopName = settings.name
     var requests by remember(session.uid) { mutableStateOf<List<ServiceRequest>?>(null) }
     var loadError by remember(session.uid) { mutableStateOf<String?>(null) }
     var page by rememberSaveable(session.uid, selectedRequest) { mutableStateOf(selectedRequest) }
@@ -118,7 +119,7 @@ internal fun ServiceRequestsContent(
                         desk,
                         session.uid,
                         enhanced,
-                        accepting,
+                        settings,
                         busy,
                         action = ::action,
                     ) { draft ->
@@ -133,6 +134,7 @@ internal fun ServiceRequestsContent(
                                 draft.sides,
                                 draft.front,
                                 if (enhanced) draft.back else null,
+                                settings = settings,
                                 onProgress = { name, progress -> upload = name to progress },
                             )
                         } catch (error: CancellationException) {
@@ -231,7 +233,7 @@ internal fun ServiceRequestsContent(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                shopServices[request.service].orEmpty(),
+                                request.serviceLabel.ifBlank { shopServiceName(request.service) },
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(

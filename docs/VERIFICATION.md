@@ -2,7 +2,7 @@
 
 ## December 2 presentation
 
-Use the Android phone for the customer and the shop PC for staff. Both can open the live PrintEase site. Use Android Chrome’s **Install on your phone** guide if you want a Home screen icon. An Android Studio connection is only needed if you choose to install the native app directly from the IDE. [Open PrintEase](https://printease-campus.consideratefennel8.chatgpt.site/)
+Use the Android phone for the customer and the shop PC for staff. Both can open the live PrintEase site. Use Android Chrome’s **Install on your phone** guide if you want a Home screen icon. An Android Studio connection is only needed if you choose to install the native app directly from the IDE. [Open PrintEase](https://printease-ce44e.web.app/)
 
 ### Before the rehearsal
 
@@ -59,7 +59,7 @@ From the repository root:
 npm test --prefix web-app
 npm run build --prefix web-app
 npm test --prefix functions
-npx firebase emulators:exec --only auth,firestore,storage --project demo-printease 'node --test firebase/rules.test.cjs && node --test web-app/tests/cloud.integration.mjs'
+npm run test:firebase
 ```
 
 With a phone or emulator attached, run `./gradlew :app:connectedDemoDebugAndroidTest` to exercise native PDF import and rendering. The Android 8+ phone, Chrome, sign-in accounts and printer used for the presentation are the final acceptance environment.

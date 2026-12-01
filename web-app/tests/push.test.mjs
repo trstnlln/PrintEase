@@ -26,7 +26,8 @@ async function fixture(){
     : new Response(null,{status:state.providerStatus});
   }
   const path=url.split('/documents/')[1];
-  if(path==='admins/admin')return Response.json({fields:{enabled:{booleanValue:true}}});
+  if(path==='admins/platform-admin')return Response.json({fields:{enabled:{booleanValue:true}}});
+  if(path==='shopStaff/nano-staff')return Response.json({fields:{shopId:{stringValue:'nano'}}});
   if(path?.startsWith('admins/'))return new Response('{}',{status:404});
   if(path==='orders/job')return Response.json({fields:{ownerId:{stringValue:'student'},status:{stringValue:state.status},
    ...(state.review?{review:{mapValue:{fields:{stage:{stringValue:state.review.stage},version:{integerValue:String(state.review.version)}}}}}:{})}});
@@ -52,26 +53,27 @@ test('subscriptions require authentication and bind to the token owner; public c
  assert.equal((await f.call('subscriptions',{body:{...f.subscription,endpoint:'https://internal.example'}})).status,400);
  const saved=await (await f.call('subscriptions',{body:f.subscription})).json();assert.match(saved.id,/^[a-f0-9]{64}$/);assert.ok(f.state.documents.has('users/student/pushSubscriptions/'+saved.id));
 });
-test('only administrators notify ready orders, using encrypted payloads and delivery receipts',async()=>{
+test('only assigned staff notify ready orders, using encrypted payloads and delivery receipts',async()=>{
  const f=await fixture();await f.call('subscriptions',{body:f.subscription});
  assert.equal((await f.call('notify/job')).status,403);
- f.state.status='Printing';assert.equal((await f.call('notify/job',{uid:'admin'})).status,409);assert.equal(f.state.sent.length,0);
- f.state.status='Ready for Pickup';const sent=await (await f.call('notify/job',{uid:'admin'})).json();assert.equal(sent.sent,1);
+ assert.equal((await f.call('notify/job',{uid:'platform-admin'})).status,403);
+ f.state.status='Printing';assert.equal((await f.call('notify/job',{uid:'nano-staff'})).status,409);assert.equal(f.state.sent.length,0);
+ f.state.status='Ready for Pickup';const sent=await (await f.call('notify/job',{uid:'nano-staff'})).json();assert.equal(sent.sent,1);
  assert.equal(f.state.sent[0].headers['content-encoding'],'aes128gcm');assert.match(f.state.sent[0].headers.authorization,/^vapid /);assert.ok(f.state.sent[0].body.byteLength>100&&f.state.sent[0].body.byteLength<1024);assert.equal(f.state.sent[0].headers['content-length'],undefined);
  assert.equal(new TextDecoder().decode(f.state.sent[0].body).includes('student'),false);
- const repeated=await (await f.call('notify/job',{uid:'admin'})).json();assert.equal(repeated.already,1);assert.equal(f.state.sent.length,1);
+ const repeated=await (await f.call('notify/job',{uid:'nano-staff'})).json();assert.equal(repeated.already,1);assert.equal(f.state.sent.length,1);
 });
 test('failed delivery stays retryable and expired devices are removed',async()=>{
  const f=await fixture();await f.call('subscriptions',{body:f.subscription});f.state.providerStatus=503;
- assert.equal((await (await f.call('notify/job',{uid:'admin'})).json()).failed,1);
- f.state.providerStatus=201;assert.equal((await (await f.call('notify/job',{uid:'admin'})).json()).sent,1);
+ assert.equal((await (await f.call('notify/job',{uid:'nano-staff'})).json()).failed,1);
+ f.state.providerStatus=201;assert.equal((await (await f.call('notify/job',{uid:'nano-staff'})).json()).sent,1);
  const g=await fixture();await g.call('subscriptions',{body:g.subscription});g.state.providerStatus=410;await g.call('test');assert.equal(g.state.documents.size,0);
 });
 test('a provider redirect fails without following the response', async () => {
  const f = await fixture();
  await f.call('subscriptions',{body:f.subscription});
  f.state.providerStatus=302;
- const result=await (await f.call('notify/job',{uid:'admin'})).json();
+ const result=await (await f.call('notify/job',{uid:'nano-staff'})).json();
  assert.equal(result.failed,1);
  assert.equal(result.sent,0);
  assert.equal(f.state.sent.length,1);
@@ -82,7 +84,7 @@ test('an accepted provider response is counted as sent even if the receipt canno
  const f = await fixture();
  await f.call('subscriptions',{body:f.subscription});
  f.state.receiptStatus = 403;
- const result = await (await f.call('notify/job',{uid:'admin'})).json();
+ const result = await (await f.call('notify/job',{uid:'nano-staff'})).json();
  assert.equal(result.sent,1);
  assert.equal(result.untracked,1);
  assert.equal(result.failed,0);
@@ -94,12 +96,12 @@ test('an expired or mismatched subscription prompts the student to reconnect', a
  await f.call('subscriptions',{body:f.subscription});
  f.state.providerStatus=403;
  f.state.providerReason='VapidPkHashMismatch';
- const mismatch=await (await f.call('notify/job',{uid:'admin'})).json();
+ const mismatch=await (await f.call('notify/job',{uid:'nano-staff'})).json();
  assert.equal(mismatch.invalid,1);
  assert.match(pickupAlertMessage(mismatch),/re-enable pickup alerts/);
  f.state.providerStatus=410;
  f.state.providerReason=null;
- const expired=await (await f.call('notify/job',{uid:'admin'})).json();
+ const expired=await (await f.call('notify/job',{uid:'nano-staff'})).json();
  assert.equal(expired.expired,1);
  assert.equal(expired.failed,0);
  assert.equal(f.state.documents.size,0);
@@ -112,13 +114,13 @@ test('quote alerts require the current review version and have separate delivery
  f.state.status='Pending';
  f.state.review={stage:'quoted',version:2};
  assert.equal((await f.call('review/job/2')).status,403);
- assert.equal((await f.call('review/job/1',{uid:'admin'})).status,409);
- assert.equal((await (await f.call('review/job/2',{uid:'admin'})).json()).sent,1);
- assert.equal((await (await f.call('review/job/2',{uid:'admin'})).json()).already,1);
+ assert.equal((await f.call('review/job/1',{uid:'nano-staff'})).status,409);
+ assert.equal((await (await f.call('review/job/2',{uid:'nano-staff'})).json()).sent,1);
+ assert.equal((await (await f.call('review/job/2',{uid:'nano-staff'})).json()).already,1);
  f.state.review={stage:'correction',version:3};
- assert.equal((await (await f.call('review/job/3',{uid:'admin'})).json()).sent,1);
+ assert.equal((await (await f.call('review/job/3',{uid:'nano-staff'})).json()).sent,1);
  f.state.status='Ready for Pickup';
- assert.equal((await (await f.call('notify/job',{uid:'admin'})).json()).sent,1);
+ assert.equal((await (await f.call('notify/job',{uid:'nano-staff'})).json()).sent,1);
  assert.equal(f.state.sent.length,3);
 });
 
@@ -131,9 +133,9 @@ test('only the shop can alert the customer about a current service quote', async
  }});
  const route = 'service/' + id + '/2';
  assert.equal((await f.call(route)).status, 403);
- assert.equal((await f.call('service/' + id + '/1',{uid:'admin'})).status, 409);
- assert.equal((await (await f.call(route,{uid:'admin'})).json()).sent, 1);
- assert.equal((await (await f.call(route,{uid:'admin'})).json()).already, 1);
+ assert.equal((await f.call('service/' + id + '/1',{uid:'nano-staff'})).status, 409);
+ assert.equal((await (await f.call(route,{uid:'nano-staff'})).json()).sent, 1);
+ assert.equal((await (await f.call(route,{uid:'nano-staff'})).json()).already, 1);
  assert.ok([...f.state.documents.keys()].some(path => path.startsWith('serviceRequests/' + id + '/pushDeliveries/')));
 });
 

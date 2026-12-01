@@ -10,6 +10,16 @@ import { dayKey, canTransition, makeOrder, online, timeout, MAX_BYTES, validateO
 import { NANO_SHOP_ID, shopPath, shopSettingsPath, validShopId } from "./shop-scope.mjs";
 import { shopMediaId } from "./shop-media.mjs";
 import { addShopColleague, changeStaffShop, staffForShop } from "./staff-access.mjs";
+function writeShopProfile(tx, db, target, shopId, previous, updated) {
+  tx.set(target, updated);
+  if (Object.hasOwn(previous, "customServices") || Object.hasOwn(updated, "customServices")) {
+    tx.set(doc(db, "shopServiceCatalogs", shopId || NANO_SHOP_ID), {
+      version: updated.version,
+      customServices: updated.customServices ?? {}
+    });
+  }
+}
+
 class FirebaseBackend {
   constructor(config, change, documents = new HostedDocuments()) {
     this.documents = documents;
@@ -31,13 +41,13 @@ class FirebaseBackend {
     this.nanoStaffAvailable = false;
     this.staffManagementAvailable = false;
     this.staffDelegationAvailable = false;
-    this.adminQueueAvailable = false;
     this.shopAlertsAvailable = false;
     this.scopedServicesAvailable = false;
     this.shopCatalogAvailable = false;
     this.settingsError = null;
     this.queueStatus = null;
     this.reviewAvailable = false;
+    this.customAddonsAvailable = false;
     this.paperSizesAvailable = false;
     this.printToolsAvailable = false;
   }
@@ -69,7 +79,6 @@ class FirebaseBackend {
       this.nanoStaffAvailable = false;
       this.staffManagementAvailable = false;
       this.staffDelegationAvailable = false;
-      this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
       this.scopedServicesAvailable = false;
       this.shopCatalogAvailable = false;
@@ -78,6 +87,7 @@ class FirebaseBackend {
       this.error = null;
       this.cache = false;
       this.reviewAvailable = false;
+      this.customAddonsAvailable = false;
       this.paperSizesAvailable = false;
       this.printToolsAvailable = false;
       this.emit();
@@ -94,7 +104,6 @@ class FirebaseBackend {
       this.nanoStaffAvailable = false;
       this.staffManagementAvailable = false;
       this.staffDelegationAvailable = false;
-      this.adminQueueAvailable = false;
       this.shopAlertsAvailable = false;
       this.scopedServicesAvailable = false;
       this.shopCatalogAvailable = false;
@@ -103,6 +112,7 @@ class FirebaseBackend {
       this.error = null;
       this.cache = false;
       this.reviewAvailable = false;
+      this.customAddonsAvailable = false;
       this.paperSizesAvailable = false;
       this.printToolsAvailable = false;
       this.change({ session: null, orders: [], ready: false, syncError: null });
@@ -121,7 +131,7 @@ class FirebaseBackend {
         .then(() => true, () => false);
       const [
         shopsAvailable, staffId, canArchive, nanoStaffAvailable,
-        staffManagementAvailable, shopAlertsAvailable, adminQueueAvailable, staffDelegationAvailable,
+        staffManagementAvailable, shopAlertsAvailable, staffDelegationAvailable,
         scopedServicesAvailable, shopCatalogAvailable
       ] = await Promise.all([
         capability("multi-shop-v1"),
@@ -130,7 +140,6 @@ class FirebaseBackend {
         capability("nano-staff-v1"),
         capability("staff-management-v1"),
         capability("shop-alerts-v1"),
-        manageShops && capability("admin-queue-v1"),
         capability("staff-delegation-v1"),
         capability("scoped-services-v1"),
         capability("shop-catalog-v1")
@@ -144,15 +153,10 @@ class FirebaseBackend {
       let preferredShop;
       try { preferredShop = globalThis.localStorage?.getItem("pe_shop_" + user.uid); } catch {}
       preferredShop = selectedShop ?? preferredShop;
-      let adminShop = this.adminQueueSelection?.uid === user.uid ? this.adminQueueSelection.shopId : null;
-      if (adminShop === null) try { adminShop = globalThis.localStorage?.getItem("pe_admin_queue_" + user.uid) ?? null; } catch {}
-      const usableAdminShop = adminShop === "" || validShopId(adminShop) && (adminQueueAvailable || adminShop === assignedShop);
-      const shopId = manageShops && shopsAvailable
-        ? usableAdminShop ? adminShop : assignedShop
+      const shopId = manageShops ? ""
         : assignedShop || (shopsAvailable && !isAdmin && validShopId(preferredShop) ? preferredShop : "");
-      const queueReadOnly = manageShops && !!shopId && shopId !== assignedShop;
       if (!same || previous.session.admin !== isAdmin || previous.session.shopId !== shopId ||
-          previous.session.queueReadOnly !== queueReadOnly) {
+          previous.session.manageShops !== manageShops) {
         this.orders = [];
         this.queueStatus = null;
         this.settings = shopId ? { ...defaultShop(), name: "Selected print shop", address: "Loading pickup details…", pickupHours: "Loading…", contactEmail: "", acceptingOrders: false } : defaultShop();
@@ -166,7 +170,6 @@ class FirebaseBackend {
       this.nanoStaffAvailable = nanoStaffAvailable;
       this.staffManagementAvailable = staffManagementAvailable;
       this.staffDelegationAvailable = staffDelegationAvailable;
-      this.adminQueueAvailable = adminQueueAvailable;
       this.shopAlertsAvailable = shopAlertsAvailable;
       this.scopedServicesAvailable = scopedServicesAvailable;
       this.shopCatalogAvailable = shopCatalogAvailable;
@@ -177,7 +180,6 @@ class FirebaseBackend {
         admin: isAdmin,
         manageShops,
         assignedShop,
-        queueReadOnly,
         shopId,
         photoUrl: user.photoURL || null,
         provider: user.providerData?.some((p) => p.providerId === "google.com") ? "google" : "email"
@@ -195,6 +197,12 @@ class FirebaseBackend {
           this.emit();
         }
       }).catch(() => {});
+      timeout(getDocFromServer(doc(this.db, "capabilities", "print-custom-addon-v1")), 10000).then(() => {
+        if (generation === this.generation) {
+          this.customAddonsAvailable = true;
+          this.emit();
+        }
+      }).catch(() => {});
       timeout(getDocFromServer(doc(this.db, "capabilities", "paper-sizes-v1")), 10000).then(() => {
         if (generation === this.generation) {
           this.paperSizesAvailable = true;
@@ -207,7 +215,7 @@ class FirebaseBackend {
           this.emit();
         }
       }).catch(() => {});
-      this.bindQueue(generation, isAdmin && !queueReadOnly);
+      if (!manageShops) this.bindQueue(generation, isAdmin);
       this.unSettings = onSnapshot(doc(this.db, ...shopSettingsPath(shopId)), { includeMetadataChanges: true }, (snapshot) => {
         if (generation !== this.generation) return;
         try {
@@ -223,6 +231,7 @@ class FirebaseBackend {
         this.settingsError = "Order tracking is not ready. Your PDF can stay selected; contact the shop before sending.";
         this.emit();
       });
+      if (manageShops) return;
       let q = collection(this.db, ...shopPath(shopId, "orders"));
       q = this.session.admin ? query(q, orderBy("createdAt", "desc"), limit(500)) : query(q, where("ownerId", "==", user.uid), orderBy("createdAt", "desc"), limit(500));
       this.unOrders = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
@@ -291,7 +300,6 @@ class FirebaseBackend {
       nanoStaffAvailable: this.nanoStaffAvailable,
       staffManagementAvailable: this.staffManagementAvailable,
       staffDelegationAvailable: this.staffDelegationAvailable,
-      adminQueueAvailable: this.adminQueueAvailable,
       shopAlertsAvailable: this.shopAlertsAvailable,
       scopedServicesAvailable: this.scopedServicesAvailable,
       shopCatalogAvailable: this.shopCatalogAvailable,
@@ -302,6 +310,7 @@ class FirebaseBackend {
       settingsError: this.settingsError,
       queueStatus: this.queueStatus,
       reviewAvailable: this.reviewAvailable,
+      customAddonsAvailable: this.customAddonsAvailable,
       paperSizesAvailable: this.paperSizesAvailable,
       printToolsAvailable: this.printToolsAvailable,
       syncError: this.error || this.persistenceWarning || null
@@ -400,30 +409,6 @@ class FirebaseBackend {
   changeStaffShop(uid, fromShop, toShop) {
     return changeStaffShop(this, uid, fromShop, toShop);
   }
-  async selectAdminQueue(shopId) {
-    online();
-    const session = this.session;
-    if (!session?.manageShops || !this.shopsAvailable || (shopId && !validShopId(shopId))) {
-      throw new Error("Only a PrintEase admin can switch queues.");
-    }
-    if (shopId === this.shopId) return;
-    if (shopId && shopId !== session.assignedShop && !this.adminQueueAvailable) {
-      throw new Error("Publish the latest Firestore rules to open this shop’s queue.");
-    }
-    if (shopId && !(await timeout(getDocFromServer(doc(this.db, "shops", shopId)))).exists()) {
-      throw new Error("This shop is unavailable.");
-    }
-    const user = this.auth.currentUser;
-    if (session.uid !== this.session?.uid || session.uid !== user?.uid) throw new Error("Sign in again to switch queues.");
-    const previous = this.adminQueueSelection;
-    this.adminQueueSelection = { uid: session.uid, shopId };
-    await this.bind(user);
-    if (this.session?.uid !== session.uid || this.shopId !== shopId) {
-      this.adminQueueSelection = previous;
-      throw new Error("The queue could not be opened. Check your connection and try again.");
-    }
-    try { globalThis.localStorage?.setItem("pe_admin_queue_" + session.uid, shopId); } catch {}
-  }
   async selectShop(shopId) {
     online();
     if (!this.session || this.session.admin || !this.shopsAvailable || (shopId && !validShopId(shopId))) {
@@ -451,7 +436,7 @@ class FirebaseBackend {
       if (existing.exists() && assigned.data()?.shopId === shopId) return;
       if (assigned.exists()) throw new Error("This account already manages a shop. Use a separate staff account.");
       if (existing.exists()) throw new Error("This shop already exists. Open the shop directory.");
-      tx.set(shop, { ...profile, version: 1, retentionDays: 0 });
+      writeShopProfile(tx, this.db, shop, shopId, {}, { ...profile, version: 1, retentionDays: 0 });
       tx.set(assignment, { shopId });
     }));
   }
@@ -459,6 +444,10 @@ class FirebaseBackend {
     online();
     if (!this.canEditShop(shopId)) throw new Error("You can edit the details for your own shop.");
     if (shopId && !validShopId(shopId)) throw new Error("Choose a printing shop.");
+    const catalogs = ["serviceCatalog", "customServices"].filter(key => Object.hasOwn(fields, key));
+    if (catalogs.length && !this.shopCatalogAvailable) {
+      throw new Error("Shop services require the latest Firestore rules.");
+    }
     const target = doc(this.db, ...shopSettingsPath(shopId));
     await timeout(runTransaction(this.db, async tx => {
       const snapshot = await tx.get(target);
@@ -467,9 +456,17 @@ class FirebaseBackend {
       if (current.archived) throw new Error("This shop has been deleted.");
       const next = validateShop({ ...current, ...fields });
       const keys = ["name", "address", "pickupHours", "contactEmail"];
-      if (keys.every(key => (next[key] || "") === (current[key] || ""))) return;
+      const catalogMatches = catalogs.every(key => next[key] === current[key] ||
+        (next[key] && current[key] && JSON.stringify(Object.entries(next[key]).sort()) ===
+          JSON.stringify(Object.entries(current[key]).sort())));
+      if (catalogMatches && keys.every(key => (next[key] || "") === (current[key] || ""))) return;
       if (version !== current.version) throw new Error("Shop details changed. Reopen the shop and try again.");
-      tx.set(target, { ...current, ...Object.fromEntries(keys.map(key => [key, next[key]])), version: current.version + 1 });
+      const updated = { ...current, ...Object.fromEntries(keys.map(key => [key, next[key]])), version: current.version + 1 };
+      for (const key of catalogs) {
+        if (next[key] === undefined) delete updated[key];
+        else updated[key] = next[key];
+      }
+      writeShopProfile(tx, this.db, target, shopId, current, updated);
     }));
   }
   async saveShopMedia(shopId, form) {
@@ -503,13 +500,17 @@ class FirebaseBackend {
     const attachments = attachmentEntries(draft.attachments);
     const specialPaper = requiresPaperQuote(draft.options.paper) || attachments.length > 0;
     if (specialPaper && !this.paperSizesAvailable) throw new Error("Expanded paper sizes and multi-PDF requests are unavailable. Refresh before submitting.");
-    const review = (draft.addons != null && this.reviewAvailable) || specialPaper ? newReview(draft.addons ?? []) : null;
+    if (draft.otherAddon?.trim() && !this.customAddonsAvailable) {
+      throw new Error("Other add-ons are unavailable. Your draft is saved.");
+    }
+    const review = (draft.addons != null && this.reviewAvailable) || specialPaper || draft.otherAddon?.trim()
+      ? newReview(draft.addons ?? [], draft.otherAddon) : null;
     if (draft.addons?.length && !review) throw new Error("Add-ons are unavailable. Refresh before submitting.");
     let order = makeOrder(draft.id, session, draft.pdf, draft.options, this.settings.rates);
     const orderRef = doc(this.db, ...shopPath(shopId, "orders", order.id));
     const matchesDraft = saved => (saved.documentStore !== "hosted" || saved.fileHash === draft.pdf.sha256) &&
       sameOptions(saved.options, draft.options) && JSON.stringify(saved.review?.addons || []) === JSON.stringify(review?.addons || []) &&
-      sameAttachments(saved.attachments, attachments);
+      (saved.review?.otherAddon ?? "") === (review?.otherAddon ?? "") && sameAttachments(saved.attachments, attachments);
     const prior = await timeout(getDocFromServer(orderRef));
     if (prior.exists()) {
       const saved = prior.data();
@@ -644,7 +645,7 @@ class FirebaseBackend {
       if (shopId && !snapshot.exists()) throw new Error("This shop is unavailable.");
       const old = snapshot.exists() ? snapshot.data() : defaultShop();
       if (old.version !== settings.version) throw new Error("Shop details changed. Refresh and try again.");
-      tx.set(target, { ...settings, version: old.version + 1 });
+      writeShopProfile(tx, this.db, target, shopId, old, { ...settings, version: old.version + 1 });
     }));
   }
   async bytes(order, index = 0) {

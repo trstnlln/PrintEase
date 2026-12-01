@@ -1,4 +1,4 @@
-import { validateServiceCatalog } from "./service-catalog.mjs";
+import { validateCustomServices, validateServiceCatalog } from "./service-catalog.mjs";
 import { validateSchedule } from "./pickup-schedule.mjs";
 import { validPaper, validatePaperStock } from "./paper.mjs";
 
@@ -27,6 +27,7 @@ function validateShop(s) {
   validateSchedule(s.pickupSchedule);
   validatePaperStock(s.paperStock);
   validateServiceCatalog(s.serviceCatalog);
+  validateCustomServices(s.customServices);
   s = { ...s, contactEmail: s.contactEmail ?? (["Nano Alangilan", "Nano Print Alangilan"].includes(s.name) ? "nanoprint.alangilan@gmail.com" : ""), facebookUrl: s.facebookUrl ?? "", ratesConfirmed: s.ratesConfirmed ?? false };
   if (typeof s.contactEmail !== "string" || s.contactEmail.length > 254 || s.contactEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.contactEmail.trim())) throw new Error("Enter a valid shop email address.");
   if (!validFacebookUrl(s.facebookUrl) || typeof s.ratesConfirmed !== "boolean") throw new Error("Use the shop\u2019s HTTPS Facebook page link.");

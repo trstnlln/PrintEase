@@ -2,7 +2,8 @@
   "name": "printease-firebase-tools",
   "private": true,
   "scripts": {
-    "test:rules": "firebase emulators:exec --only firestore,storage --project demo-printease \"node --test firebase/rules.test.cjs\"",
+    "test:rules": "node firebase/test-emulators.cjs",
+    "test:firebase": "node firebase/test-emulators.cjs --integration",
     "prepare:hosting": "npm run build --prefix web-app && node web-app/scripts/prepare-firebase-hosting.mjs",
     "deploy:hosting": "npm run prepare:hosting && firebase deploy --only hosting --project printease-ce44e"
   },

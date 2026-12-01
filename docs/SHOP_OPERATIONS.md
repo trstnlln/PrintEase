@@ -6,7 +6,7 @@ The project owner provided the street address as **Neptune St., Golden Country H
 
 ## Activate the update
 
-1. Pull the latest `kotlin-native` branch, keep your local `app/google-services.json`, sync Gradle, and run `liveDebug`.
+1. Use the `kotlin-native` branch. For the native app, keep your local `app/google-services.json`, sync Gradle, and use `liveDebug`. Gigaprint and other added shops use the web app.
 2. Deploy the matching rules before using the new clients. From the repository root:
 
    ```sh
@@ -15,7 +15,7 @@ The project owner provided the street address as **Neptune St., Golden Country H
    npx firebase deploy --only firestore:rules,firestore:indexes --project printease-ce44e
    ```
 
-3. Sign in using the shop account with a console-created `admins/<uid>.enabled: true` grant or a trusted `admin: true` custom claim. Open **Account → Manage shop details & rates**. Set the confirmed shop name, address/landmark and pickup hours. Save. Android and web listen to `shopSettings/current` in the same project. Students cannot edit these settings.
+3. As PrintEase Admin, assign the shop account under **Manage printing shops → Manage staff**. Sign in with the assigned account and open **Queue → Shop details & rates**. Save the confirmed name, address, and pickup hours. Android and web share Nano’s settings in `shopSettings/current`. The web app reads each added shop’s settings from its own record.
 4. Enter whole-peso B&W, color and Legal surcharge rates. Sample defaults remain ₱2, ₱10 and +₱1 per printed side. Leave **Rates confirmed with the shop** off until the shop verifies them. Each new order stores its own `pricing` snapshot and total. Rate changes do not change old quotes. Old orders without a snapshot use the original sample rates. New clients reject a changed quote and ask the student to review again. Deploy clients together when changing rates: old clients with hardcoded prices cannot submit an outdated price.
 5. Switch **Accept new requests** off to pause new submissions. Existing requests can still move through the queue. A retained draft can be sent once the shop resumes. A retry of an already-saved request first resolves its existing ID.
 
@@ -25,11 +25,11 @@ Leave **Pages to print** blank for all pages, or enter `1-3, 5, 8-10`. Ranges re
 
 The price is selected pages × copies × the saved rate per printed side. Duplex reduces sheets, not the printed-side price; odd selections round up separately for each copy. Every selected page uses the same color mode. The full original PDF is retained for preview. The shop operator must apply the displayed page selection, paper, copies and duplex options in their printer dialog; this application does not send Bluetooth or direct network printer jobs.
 
-Rules independently validate each persisted range, the selected-page count, the current rate snapshot and total. Clients cannot change submitted PDF paths, options, quotes or completion times. Admin status changes preserve these fields.
+Rules independently validate each persisted range, the selected-page count, the current rate snapshot and total. Clients cannot change submitted PDF paths, options, quotes or completion times. Staff status changes preserve these fields.
 
 ## Shop queue counts
 
-After publishing the matching Firestore rules, sign in with an administrator account on the updated web or Android app. The app reports the number of accepted requests waiting to print and the number currently printing. Signed-in customers see those aggregate numbers and the report time on Home and the request form. The last report remains visible if staff disconnect. Use the individual pickup estimate on a request for timing.
+After publishing the matching Firestore rules, sign in with an assigned Shop Staff account on the updated app. The app reports the number of accepted requests waiting to print and the number currently printing. Signed-in customers see those aggregate numbers and the report time on Home and the request form. The last report remains visible if staff disconnect. Use the individual pickup estimate on a request for timing.
 
 ## Pickup estimates, collection and repeat requests
 
@@ -91,13 +91,13 @@ The shop's web dashboard displays **Needs reply**, **Needs quote**, and **Ready 
 
 In a ready print order or service request, the customer opens the request to see an eight-character pickup code. The shop enters this code before marking the request collected. Only the owner can read the code and Firestore verifies it during the completion transaction. A failed check leaves the request ready for pickup. Install the updated Android app and publish the current Firestore rules before using this workflow with live accounts.
 
-After collecting payment in person, staff select **Record payment** on the completed request and enter the amount received in whole pesos. The customer can view the confirmed amount and timestamp. Payments are still handled at the counter.
+After collecting payment in person, staff confirm pickup using the customer’s code. The completion transaction records the saved amount and timestamp. The customer can view the receipt on the request.
 
-Use **Find older orders** to look up a print request by its full ID or browse by Philippine dates. **Load older messages** displays earlier messages in the same private conversation. Service uploads show which file is being uploaded and its progress. Retry the saved draft after a connection failure to reuse files already received.
+Staff open **History** to view closed requests in batches of 25. Customers open **Find older orders**. Both views can search by full request ID or Philippine dates. **Load older messages** displays earlier messages in the same private conversation. Service uploads show which file is being uploaded and its progress. Retry the saved draft after a connection failure to reuse files already received.
 
 ## PDF retention
 
-In **Shop settings**, choose **Keep files**, **7 days**, **14 days**, or **30 days**. The default is **Keep files**. When an administrator opens the connected web app, PrintEase checks for expired files from completed and cancelled requests. The check repeats every 15 minutes while the shop keeps the web app open. The hosted environment has no scheduled trigger for cleanup while the shop is signed out.
+In **Shop settings**, choose **Keep files**, **7 days**, **14 days**, or **30 days**. The default is **Keep files**. When assigned Nano staff open the connected web app, PrintEase checks for expired files from completed and cancelled requests. The check repeats every 15 minutes while the shop keeps the web app open. The hosted environment has no scheduled trigger for cleanup while the shop is signed out.
 
 An orphan sweep runs from the connected shop web app at most twice a day per browser. Request-scoped uploads with no corresponding order are held for seven days before quarantine. After seven additional days, the app deletes them if the order is still absent. Existing submitted attachments remain available through the normal access checks.
 

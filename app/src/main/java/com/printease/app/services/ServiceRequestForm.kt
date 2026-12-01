@@ -21,7 +21,7 @@ internal fun ServiceForm(
     desk: ServiceDesk,
     uid: String,
     enhanced: Boolean,
-    accepting: Boolean,
+    settings: ShopSettings,
     busy: Boolean,
     action: (suspend () -> Unit) -> Unit,
     submit: suspend (ServiceDraft) -> Unit,
@@ -50,7 +50,9 @@ internal fun ServiceForm(
             },
             dismissButton = { PressTextButton({ discard = false }) { Text("Keep draft") } },
         )
+    val choices = offeredShopServices(settings)
     val service = draft.service
+    val startingPrice = settings.customServices[service]?.price ?: settings.serviceCatalog?.get(service)
     val quantity = draft.quantity
     val size = draft.size
     val sides = draft.sides
@@ -75,7 +77,7 @@ internal fun ServiceForm(
         Text("The shop will confirm availability, total price, and pickup before you approve.")
         ExposedDropdownMenuBox(expanded = menu, onExpandedChange = { if (!busy) menu = it }) {
             OutlinedTextField(
-                value = shopServices.getValue(service),
+                value = choices[service] ?: "Choose an available service",
                 onValueChange = {},
                 readOnly = true,
                 enabled = !busy,
@@ -84,7 +86,7 @@ internal fun ServiceForm(
                 modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
             )
             ExposedDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                for ((value, label) in shopServices) {
+                for ((value, label) in choices) {
                     DropdownMenuItem(
                         text = { Text(label) },
                         onClick = {
@@ -95,6 +97,7 @@ internal fun ServiceForm(
                 }
             }
         }
+        startingPrice?.takeIf { it > 0 }?.let { Text("Starting price ${pesos(it)}") }
         OutlinedTextField(
             quantity,
             { change(draft.copy(quantity = it.filter(Char::isDigit).take(4))) },
@@ -186,8 +189,9 @@ internal fun ServiceForm(
                 }
             },
             enabled =
-                accepting &&
+                settings.acceptingOrders &&
                     !busy &&
+                    service in choices &&
                     (quantity.toIntOrNull() ?: 0) in 1..1000 &&
                     (service != "tarpaulin" || size.isNotBlank()),
             modifier = Modifier.fillMaxWidth(),

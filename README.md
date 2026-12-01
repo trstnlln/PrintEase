@@ -19,9 +19,13 @@ The [PrintEase logo](docs/branding/printease-logo.png) is included as a transpar
 
 ## Use on Android or iPhone
 
-Open **[PrintEase Web](https://printease-campus.consideratefennel8.chatgpt.site)** in Chrome on Android or Safari on iPhone. Tap **Install on your phone** for Home screen instructions. Sign in to see your live orders. The website and the native Android app share live accounts and orders when both connect to the same Firebase project. Each demo keeps its own local orders.
+Open **[PrintEase Web](https://printease-ce44e.web.app)** in Chrome on Android or Safari on iPhone. Tap **Install on your phone** for Home screen instructions. Sign in to see your live orders. The website and the native Android app share live accounts and Nano Print orders when both connect to the same Firebase project. Use the web app for Gigaprint and other added shops. Each demo keeps its own local orders.
 
 For the presentation, see the [Android phone and shop PC rehearsal](docs/VERIFICATION.md#december-2-presentation). For Firebase authorized domains and private file storage, see [Web setup and checks](web-app/README.md).
+
+## Download the Android APK
+
+Choose the live Kotlin APK under [GitHub Releases](https://github.com/trstnlln/PrintEase/releases). It is a debug-signed build for testing with the project's Firebase account. Google sign-in requires the APK signing fingerprint to be registered for the Android app in Firebase. Follow the [Google sign-in setup](docs/GOOGLE_SIGN_IN.md) to register it.
 
 ## Open and run
 
@@ -37,7 +41,7 @@ Open the repository root (the folder with `settings.gradle.kts`) in Android Stud
 In **Build → Select Build Variant** (or the Build Variants panel), choose **`demoDebug`**, start an Android emulator or connect an Android 8+ phone, and click Run. The demo works immediately, with no Firebase account, billing or configuration file.
 
 - Customer: choose **Continue as customer**.
-- Administrator: choose **Explore the shop workspace**.
+- Shop staff: choose **Explore the shop workspace**.
 - Switch roles in Account to manage the same demo requests.
 - Demo orders and role persist on the device. App data removal/uninstallation resets them.
 - Sample orders include previewable PDFs. Upload your own PDF for the full submission flow.
@@ -62,9 +66,9 @@ Quick version:
 1. Register an Android app in your Firebase project with package **`com.printease.printease`**.
 2. Save its downloaded configuration as **`app/google-services.json`**. This file is ignored by Git. Do not place it in the repository root or the legacy Flutter folder.
 3. Enable Google Authentication (and optionally Email/Password), open/create the default Firestore database in production mode, and deploy the website's private PDF service. New PDFs use Sites managed storage without Firebase Storage billing.
-4. Deploy the included Firebase rules to your project. The app enforces student ownership, admin-only management, valid pricing, correct transitions, immutable documents and unique queue assignments.
+4. Publish the matching Firebase rules and indexes. The app enforces customer ownership, assigned shop access, valid pricing, allowed status transitions, immutable documents, and unique queue numbers.
 5. Sync Gradle and select **`liveDebug`**. The demo and live apps have different application IDs, so they can coexist on a device.
-6. Sign in with Google or register student accounts in the live app. Create the admin account in Firebase Authentication or by signing in with its Google account first and create `admins/<uid>` with boolean `enabled: true` in Firestore using the project-owner console. Existing `admin` custom claims remain supported. Sign in again afterward.
+6. Sign in with Google or register student accounts in the live app. Use a PrintEase Admin account to set up shops and assign staff. Give the staff account its own shop assignment so it can open and process requests.
 
 A missing Firebase configuration produces a setup screen, not a crash or a silent switch to demo. Firebase SDKs are already included; do not paste duplicate Gradle plugins or dependencies from the console.
 
@@ -142,9 +146,9 @@ Those device tests require a running Android device; compiling their test APK is
 
 Sample rates (not yet confirmed by the shop): A4/Letter = PHP 2 B&W or PHP 10 color per printed side; Legal adds PHP 1 per side. Administrators can change whole-peso rates in Account → Manage shop details & rates. Each order keeps its saved rate snapshot. The estimate is `selected pages × copies × saved rate`; duplex saves sheets (`ceil(selected pages/2) × copies`) without reducing printed-side charges.
 
-Staff verify the document and page count before acceptance. Firestore rules validate the pricing formula using the page count entered by the client. Staff send jobs through the print dialog and record money received at the shop counter. Status updates sync through Firestore. Android pickup reminders use opt-in periodic WorkManager checks, and the web app supports encrypted Web Push on compatible browsers, including iPhone Home Screen apps. Optional FCM functions are deployed separately.
+Staff verify the document and page count before acceptance. Firestore rules validate the pricing formula using the page count entered by the client. Staff send jobs through the print dialog. Confirming collection with the pickup code records the amount received at the shop counter. Status updates sync through Firestore. Android pickup reminders use opt-in periodic WorkManager checks, and the web app supports encrypted Web Push on compatible browsers, including iPhone Home Screen apps. Optional FCM functions are deployed separately.
 
-The live dashboard loads the 500 newest print orders. Use **Find older orders** to search by full request ID or browse Philippine dates. **Load older messages** opens earlier messages in a conversation. Each PDF, JPG, or PNG can be up to 15 MB. Live uploads require internet, and a retry reuses files the server already received. The signed-in shop web app checks for expired attachments and abandoned uploads as described in [shop operations](docs/SHOP_OPERATIONS.md#pdf-retention).
+The live dashboard loads the 500 newest print orders per shop. Staff open **History** for recent closed requests and can load 25 at a time. Customers can use **Find older orders**. Both views can search by full request ID or Philippine dates. **Load older messages** opens earlier messages in a conversation. Each PDF, JPG, or PNG can be up to 15 MB. Live uploads require internet, and a retry reuses files the server already received. The signed-in shop web app checks for expired attachments and abandoned uploads as described in [shop operations](docs/SHOP_OPERATIONS.md#pdf-retention).
 
 Do not use debug builds as a production release. Configure your own release signing key and run the two-device Wi-Fi/cellular checks in `docs/VERIFICATION.md` before a real deployment. This migration does not promise that every possible bug has been eliminated.
 

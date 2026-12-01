@@ -3,16 +3,22 @@ export const addons = [
   { id: "lamination", label: "Lamination" }
 ];
 
+export const MAX_OTHER_ADDON = 300;
 export const MAX_QUOTE = 200_000_000;
 
-export function newReview(requested = []) {
+export function newReview(requested = [], otherAddon = "") {
   if (!Array.isArray(requested) ||
       requested.length > addons.length ||
       new Set(requested).size !== requested.length ||
       requested.some(id => !addons.some(addon => addon.id === id))) {
     throw new Error("Choose supported print add-ons.");
   }
-  return { stage: "submitted", version: 0, addons: requested, note: "", quote: null };
+  if (typeof otherAddon !== "string" || otherAddon.trim().length > MAX_OTHER_ADDON) {
+    throw new Error(`Keep the other add-on within ${MAX_OTHER_ADDON} characters.`);
+  }
+  const other = otherAddon.trim();
+  return { stage: "submitted", version: 0, addons: requested, note: "", quote: null,
+    ...(other ? { otherAddon: other } : {}) };
 }
 
 export function canAccept(order) {
@@ -63,7 +69,7 @@ export function reviewLabel(order) {
   }[order.review?.stage] ?? "Pending";
 }
 
-export const shopQueueGroups = ["Needs review", "Waiting for response", "Ready to print", "Printing", "Ready for pickup", "History"];
+export const shopQueueGroups = ["Printing", "Ready to print", "Needs review", "Waiting for response", "Ready for pickup", "History"];
 
 export function shopQueueGroup(order) {
   switch (order.status) {

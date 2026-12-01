@@ -1,7 +1,7 @@
 import { dateLabel, defaultShop, escapeHtml as e, pesos } from "./model.mjs";
 import { googleMapsUrl, shopPhotoUrl } from "./shop-media.mjs";
 import { icon } from "./ui.mjs";
-import { offeredServices } from "./service-catalog.mjs";
+import { addedServices, offeredServices, startingServicePrice } from "./service-catalog.mjs";
 import { pickupOpen } from "./pickup-schedule.mjs";
 
 const nanoPrintServices = [
@@ -10,7 +10,6 @@ const nanoPrintServices = [
   "Bookbind",
   "Scan",
   "Tarpapel",
-  "School supplies",
   "Laminate",
   "Rush ID",
   "Vellum / Magazine",
@@ -20,10 +19,11 @@ const nanoPrintServices = [
 
 function shopServices(shop, shopId, isNanoPrint) {
   const configured = shop.serviceCatalog !== undefined;
-  const services = configured ? offeredServices(shop).map(([id, label]) => {
-    const price = shop.serviceCatalog[id];
+  const pricedServices = (configured ? offeredServices(shop) : addedServices(shop)).map(([id, label]) => {
+    const price = startingServicePrice(shop, id);
     return price ? `${label} · From ${pesos(price)}` : label;
-  }) : isNanoPrint ? nanoPrintServices : [];
+  });
+  const services = !configured && isNanoPrint ? [...nanoPrintServices, ...pricedServices] : pricedServices;
   const available = shop.paperStock?.available || [];
   const out = shop.paperStock?.out || [];
   if (!configured && !services.length && !available.length && !out.length) return "";
@@ -44,17 +44,25 @@ export function shopLocationUrl(shop, shopId, media) {
     : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`);
 }
 
+export function shopArtwork(shop, shopId, media, wide = false) {
+  const photo = shopPhotoUrl(shopId, media);
+  const nano = !shopId && ["Nano Print Alangilan", "Nano Alangilan"].includes(shop.name);
+  if (wide && !photo && !nano) return "";
+  const classes = wide ? "shop-list-photo" : "shop-symbol" + (nano && !photo ? " shop-logo" : "");
+  return `<div class="shop-artwork ${classes}" aria-hidden="true">
+    ${icon("store")}
+    ${nano ? '<img data-shop-artwork src="/assets/nano-print-alangilan.jpg" alt="" width="480" height="480">' : ""}
+    ${photo ? `<img class="shop-photo" data-shop-artwork src="${e(photo)}" alt="" crossorigin="anonymous"
+      width="${wide ? 480 : 88}" height="${wide ? 270 : 88}">` : ""}
+  </div>`;
+}
+
 export function shopCard(s, account = false, home = false, selection = "", queue) {
  const shop=s.settings||defaultShop();
  const generic=shop.name==='Nearby print shop'&&shop.address==='Near BSU Alangilan campus';
  const isNanoPrint = !s.shopId && ['Nano Print Alangilan','Nano Alangilan'].includes(shop.name);
  const mapsUrl=shopLocationUrl(shop, s.shopId, s.shopMedia);
- const photo = shopPhotoUrl(s.shopId, s.shopMedia);
- const shopMark = photo
-   ? `<img class="shop-symbol shop-photo" src="${e(photo)}" alt="" width="88" height="88" loading="lazy">`
-   : isNanoPrint
-   ? '<img class="shop-symbol shop-logo" src="/assets/nano-print-alangilan.jpg" alt="" width="480" height="480">'
-   : `<div class="shop-symbol">${icon("store")}</div>`;
+ const shopMark = shopArtwork(shop, s.shopId, s.shopMedia);
  const open = pickupOpen(shop.pickupSchedule);
  const heading = `<div class="row between shop-heading"><h3>${e(shop.name)}</h3>
    <span class="availability ${shop.acceptingOrders ? "" : "paused"}">${shop.acceptingOrders ? "Accepting online requests" : "Online requests paused"}</span></div>`;

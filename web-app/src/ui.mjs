@@ -22,6 +22,7 @@ const paths = {
   info: "M12 10v7m0-11v1M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0",
   wifi: "M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0m-4 4h.01",
   clock: "M12 7v5l3 2M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0",
+  message: "M3 4h18v13H9l-6 4V4Zm4 5h10m-10 4h7",
   store: "M3 9h18l-2-6H5Zm1 0v12h16V9M9 21v-7h6v7",
   printer: "M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6Zm12-2h1",
   download: "M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4",

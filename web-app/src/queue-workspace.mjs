@@ -1,17 +1,53 @@
-import { escapeHtml as e, errorMessage, filterOrders, pageLabel } from "./model.mjs";
+import { dateLabel, escapeHtml as e, errorMessage, filterOrders, pageLabel, terminal } from "./model.mjs";
 import { paperLabel, printScaleLabel } from "./paper.mjs";
 import { icon } from "./ui.mjs";
 
 export const desktopQueue = "(min-width: 1100px)";
 
 export function queueWorkspaceEnabled(s) {
-  return s.route === "orders" && s.queueDesktop && s.session?.admin && !s.session.queueReadOnly;
+  return s.route === "orders" && s.queueDesktop && s.session?.admin && !s.session.manageShops;
+}
+
+export function queueStatusCard(queue) {
+  if (!queue || !Number.isInteger(queue.waiting) || !Number.isInteger(queue.printing)) return "";
+  return `<section class="card queue-status-card">
+    <h2>Shop queue</h2>
+    <p class="queue-status-counts">${queue.waiting} waiting · ${queue.printing} printing</p>
+    <p class="small">Reported ${e(dateLabel(queue.checkedAt))}. Check your request for the shop’s pickup estimate.</p>
+  </section>`;
+}
+
+export function printSequenceView(orders) {
+  const active = filterOrders(orders, { filter: "Active", admin: true });
+  const printing = active.filter(order => order.status === "Printing");
+  const waiting = active.filter(order => order.status === "Accepted");
+  const entry = order => {
+    const position = order.queue
+      ? `Queue #${String(order.queue).padStart(3, "0")} · ${e(order.queueDay)}`
+      : `Submitted ${e(dateLabel(order.createdAt))}`;
+    return `<a class="queue-sequence-order" href="#detail/${encodeURIComponent(order.id)}">
+      <span class="small">${position}</span><strong>${e(order.fileName)}</strong>
+      <span class="small">${e(order.studentName)}</span>
+    </a>`;
+  };
+  return `<section class="queue-sequence" aria-label="Print sequence">
+    <div class="card stack">
+      <h2>Printing now <span class="badge">${printing.length}</span></h2>
+      ${printing.length ? printing.slice(0, 2).map(entry).join("") : '<p class="small">No requests are printing.</p>'}
+      ${printing.length > 2 ? `<p class="small">${printing.length - 2} more in Printing</p>` : ""}
+    </div>
+    <div class="card stack">
+      <h2>Next to print</h2>
+      ${waiting.length ? entry(waiting[0]) : '<p class="small">No accepted requests are waiting.</p>'}
+      ${waiting.length > 1 ? `<p class="small">${waiting.length - 1} more waiting</p>` : ""}
+    </div>
+  </section>`;
 }
 
 export function queueDocument(s) {
   if (!queueWorkspaceEnabled(s)) return null;
   const order = s.orders.find(item => item.id === s.queueSelection);
-  if (!order || !filterOrders([order], { filter: s.filter, search: s.search, admin: true }).length) return null;
+  if (!order || terminal.includes(order.status) || !filterOrders([order], { filter: s.filter, search: s.search, admin: true }).length) return null;
   const files = [order, ...(order.attachments || [])];
   const index = files[s.queueFile] ? s.queueFile : 0;
   return { order, file: files[index], index, files };
@@ -116,7 +152,7 @@ export class QueuePreview {
     item.busy = true;
     this.updateButton(item);
     try {
-      const { prepareBrowserPrint } = await import("./browser-print.mjs");
+      const { prepareBrowserPrint, printDialogSettings } = await import("./browser-print.mjs");
       if (!item.job) {
         item.job = await prepareBrowserPrint(document, item.pdf, item.options, item.controller.signal, (page, count) => {
           item.status.textContent = `Preparing side ${page} of ${count}…`;
@@ -126,8 +162,7 @@ export class QueuePreview {
         item.job.dispose();
         return;
       }
-      const { copies, color, duplex } = item.options;
-      item.status.textContent = `Printer settings · ${copies} copies · ${color ? "Color" : "Black & white"} · ${duplex ? "Double-sided" : "Single-sided"}`;
+      item.status.textContent = printDialogSettings(item.options);
       if (!item.blocked) item.job.print();
     } catch {
       if (this.current === item) item.status.textContent = "Printing could not start. Try Full preview.";

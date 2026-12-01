@@ -28,8 +28,10 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     }
 
     internal fun openHistoryOrder(order: PrintOrder) {
+        if (busy.value) return
         historicalOrder.value = order
-        openOrder(order.id)
+        saved["selected"] = order.id
+        navigate("detail")
     }
 
     var setupError: String? = null
@@ -52,6 +54,8 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     val shop = repository?.state ?: MutableStateFlow(ShopState())
     val authError = MutableStateFlow<String?>(null)
     val busy = MutableStateFlow(false)
+    internal val refreshing = MutableStateFlow(false)
+    internal val refreshVersion = MutableStateFlow(0)
     val progress = MutableStateFlow(0f)
     val route = saved.getStateFlow("route", "home")
     val selectedId = saved.getStateFlow("selected", "")
@@ -194,6 +198,7 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
     }
 
     fun openOrder(id: String) {
+        historicalOrder.value = null
         saved["selected"] = id
         navigate("detail")
     }
@@ -204,8 +209,14 @@ class PrintViewModel(application: Application, private val saved: SavedStateHand
         navigate("home")
     }
 
-    fun refresh() {
-        if (!busy.value) repository?.refresh()
+    fun refresh() = action(timeoutMessage = "Could not refresh. Check your connection and try again.") {
+        refreshing.value = true
+        try {
+            repository?.refresh()
+            refreshVersion.update { it + 1 }
+        } finally {
+            refreshing.value = false
+        }
     }
 
     fun signOut() = action {

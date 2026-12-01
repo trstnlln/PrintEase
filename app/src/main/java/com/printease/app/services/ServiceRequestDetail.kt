@@ -39,8 +39,10 @@ internal fun ServiceDetail(
             dismissButton = { PressTextButton({ confirmCancel = false }) { Text("Keep request") } },
         )
     Panel(Modifier.fillMaxWidth()) {
-        Text(shopServices[request.service].orEmpty(), style = MaterialTheme.typography.titleLarge)
+        Text(request.serviceLabel.ifBlank { shopServiceName(request.service) }, style = MaterialTheme.typography.titleLarge)
         Text(request.status, color = MaterialTheme.colorScheme.primary)
+        if (session.admin && request.status == "Quoted")
+            Text("Quote sent. Waiting for customer approval.")
         if (session.admin) DetailLine("Customer", request.customerName)
         DetailLine("Quantity", request.quantity.toString())
         if (request.sides.isNotBlank()) DetailLine("Print sides", request.sides)

@@ -52,7 +52,7 @@ export class PreviewDialog {
       preview.printController = controller;
       button.disabled = true;
       button.textContent = "Preparing…";
-      const { prepareBrowserPrint } = await import("./browser-print.mjs");
+      const { prepareBrowserPrint, printDialogSettings } = await import("./browser-print.mjs");
       const job = await prepareBrowserPrint(document, preview.doc, preview.options, controller.signal,
         (page, count) => { status.textContent = `Preparing side ${page} of ${count}…`; });
       if (this.current !== preview || !this.isAdmin()) {
@@ -60,8 +60,7 @@ export class PreviewDialog {
         return;
       }
       preview.printJob = job;
-      const { copies, color, duplex } = preview.options;
-      status.textContent = `Set ${copies} ${copies === 1 ? "copy" : "copies"} · ${color ? "Color" : "Black & white"} · ${duplex ? "Double-sided" : "Single-sided"} in the print dialog.`;
+      status.textContent = printDialogSettings(preview.options);
       button.textContent = "Open print dialog";
       job.print();
     } catch {
@@ -163,7 +162,7 @@ export class PreviewDialog {
       pages: p.doc.numPages,
       initialPage: p.page,
       renderPage: async (page, canvas) => {
-        if (layout) return renderPrintPage(p.doc, page, canvas, p.options);
+        if (layout) return (await renderPrintPage(p.doc, page, canvas, p.options)).clipped;
         await renderPage(p.doc, page, canvas);
         return false;
       },

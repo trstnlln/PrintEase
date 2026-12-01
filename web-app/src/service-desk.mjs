@@ -1,9 +1,10 @@
 import { shopPath } from "./shop-scope.mjs";
-import { millis, saveRead, scopedKey, threadKey, watchActivity, watchReads, writeActivity } from "./order-activity.mjs";
+import { canUseMessages, millis, saveRead, scopedKey, threadKey, watchActivity, watchReads, writeActivity } from "./order-activity.mjs";
 import { collection, doc, getDocFromServer, getDocsFromServer, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, startAfter, where } from "firebase/firestore";
 import * as demo from "./db.mjs";
 import { escapeHtml as e, MAX_FILE_MB, pesos } from "./model.mjs";
-import { offeredServices, offersService, serviceNames as names } from "./service-catalog.mjs";
+import { icon } from "./ui.mjs";
+import { customService, offeredServices, offersService, serviceName, startingServicePrice } from "./service-catalog.mjs";
 
 const nextStatus = { Approved: "In progress", "In progress": "Ready for pickup", "Ready for pickup": "Completed" };
 const cancelStates = ["Submitted", "Quoted", "Declined"];
@@ -12,18 +13,20 @@ const manilaDate = new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeS
 const isIdService = service => service === "pvc-id" || service === "rush-id";
 
 export const servicesAvailable = state =>
-  !state.session?.queueReadOnly && (!state.shopId || !!state.scopedServicesAvailable);
+  !state.session?.manageShops && (!state.shopId || !!state.scopedServicesAvailable);
 
 export function serviceRequestsLink(state) {
   return servicesAvailable(state) ? '<a class="text-action" href="#services">Service requests</a>' : "";
 }
 
-export function serviceFields(input) {
+export function serviceFields(input, shop) {
   const { service, quantity, details, size, sides } = input;
-  if (!names.has(service)) throw new Error("Choose a shop service.");
+  if (!offersService(shop, service)) throw new Error("Choose a service this shop still offers.");
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) throw new Error("Enter a quantity from 1 to 1000.");
   if (service === "tarpaulin" && !size) throw new Error("Enter the dimensions and unit.");
-  return { service, quantity, details, size: service === "tarpaulin" ? size : "", sides: isIdService(service) ? sides : "" };
+  const added = customService(shop, service);
+  return { service, quantity, details, size: service === "tarpaulin" ? size : "",
+    sides: isIdService(service) ? sides : "", ...(added ? { serviceLabel: added.name } : {}) };
 }
 
 export function serviceUpdate(current, version, action, input, admin) {
@@ -55,15 +58,17 @@ export function serviceUpdate(current, version, action, input, admin) {
 }
 
 export class ServiceDesk {
-  constructor(refresh) {
+  constructor(refresh, notify = () => {}) {
     this.refresh = refresh;
+    this.notify = notify;
     this.stop = () => {};
   }
 
   syncAccount(state, backend) {
     const session = state.session;
+    const messaging = canUseMessages(session);
     const key = session
-      ? [state.mode, state.shopId, session.uid, session.admin, session.queueReadOnly, state.online,
+      ? [state.mode, state.shopId, session.uid, session.admin, messaging, state.online,
           !!state.shopAlertsAvailable, !!state.scopedServicesAvailable].join("/")
       : "";
     if (this.accountKey === key) return;
@@ -75,11 +80,13 @@ export class ServiceDesk {
       try { this.enhanced = localStorage.getItem("service-desk-v2") === "on"; } catch { /* Storage may be unavailable. */ }
     }
     this.activity = [];
+    this.activityLoaded = false;
+    this.activityReady = undefined;
     this.priorityRows = [];
     this.reads = new Map();
     const stops = [];
     this.stopAccount = () => stops.forEach(stop => stop());
-    if (!session || session.queueReadOnly || !backend?.db && state.mode !== "demo" || state.shopId && !this.scopedAlerts) return;
+    if (!messaging || !backend?.db && state.mode !== "demo" || state.shopId && !this.scopedAlerts) return;
     const apply = fn => value => {
       if (key !== this.accountKey) return;
       fn(value);
@@ -87,15 +94,15 @@ export class ServiceDesk {
     };
     if (state.mode === "demo") {
       this.reloadActivity = () => demo.all("settings").then(apply(rows => {
-        this.activity = rows.filter(row => row.activity && (session.admin || row.ownerId === session.uid)).map(row => ({ ...row, id: row.requestId }));
         this.priorityRows = rows.filter(row => row.id.startsWith("service-") && row.ownerId);
         this.reads = new Map(rows.filter(row => row.seenBy === session.uid).map(row => [row.threadKey, row.seenAt]));
-        this.markRead();
+        this.receiveActivity(rows.filter(row => row.activity && (session.admin || row.ownerId === session.uid)).map(row => ({ ...row, id: row.requestId })));
       }), () => {});
       this.reloadActivity();
       return;
     }
-    const watch = apply(() => {
+    const watch = () => {
+      if (key !== this.accountKey) return false;
       if (!state.shopId) {
         this.enhanced = true;
         try { localStorage.setItem("service-desk-v2", "on"); } catch { /* UI stays active without persistence. */ }
@@ -105,22 +112,37 @@ export class ServiceDesk {
         const priorities = query(requests, where("status", "in", ["Submitted","Declined","Ready for pickup"]), limit(100));
         stops.push(onSnapshot(priorities, apply(snap => { this.priorityRows = snap.docs.map(record).sort(newest); }), () => {}));
       }
-      stops.push(watchActivity(backend.db, state.shopId, session, apply(rows => {
-        this.activity = rows;
-        this.markRead();
-      }), () => {}));
-      stops.push(watchReads(backend.db, session.uid, apply(rows => {
-        for (const item of rows) {
-          const saved = millis(item.seenAt);
-          if (saved > (this.reads.get(item.id) || 0)) this.reads.set(item.id, saved);
-        }
-      }), () => {}));
-    });
-    if (this.scopedAlerts) Promise.resolve().then(watch);
-    else getDocFromServer(doc(backend.db, "capabilities", "service-desk-v2")).then(watch, () => {});
+      if (messaging) {
+        stops.push(watchActivity(backend.db, state.shopId, session, apply(rows => this.receiveActivity(rows)), () => {}));
+        stops.push(watchReads(backend.db, session.uid, apply(rows => {
+          for (const item of rows) {
+            const saved = millis(item.seenAt);
+            if (saved > (this.reads.get(item.id) || 0)) this.reads.set(item.id, saved);
+          }
+        }), () => {}));
+      }
+      this.refresh();
+      return messaging;
+    };
+    this.activityReady = this.scopedAlerts ? Promise.resolve().then(watch)
+      : getDocFromServer(doc(backend.db, "capabilities", "service-desk-v2")).then(watch, () => false);
+  }
+
+  receiveActivity(rows) {
+    if (!canUseMessages(this.session)) return;
+    const previous = this.activity;
+    this.activity = rows;
+    this.markRead();
+    if (this.activityLoaded && this.session?.admin) {
+      const last = new Map(previous.map(row => [threadKey(row.kind, row.id), millis(row.customerAt)]));
+      const incoming = this.unread.find(row => millis(row.customerAt) > (last.get(threadKey(row.kind, row.id)) || 0));
+      if (incoming) this.notify(incoming.kind);
+    }
+    this.activityLoaded = true;
   }
 
   get unread() {
+    if (!canUseMessages(this.session)) return [];
     const field = this.session?.admin ? "customerAt" : "shopAt";
     return (this.activity || []).filter(row => millis(row[field]) > (this.reads.get(this.readKey(row.kind, row.id)) || 0))
       .sort((a,b) => millis(b[field]) - millis(a[field]));
@@ -148,7 +170,7 @@ export class ServiceDesk {
   }
 
   async runRetention(settings) {
-    if (!this.enhanced || this.local || this.shopId || !this.session?.admin || this.cleaning) return;
+    if (!this.enhanced || this.local || this.shopId || !this.session?.admin || this.session.manageShops || this.cleaning) return;
     const user = this.backend.auth.currentUser;
     const documents = this.backend.documents;
     if (!user || user.uid !== this.session.uid) return;
@@ -217,9 +239,10 @@ export class ServiceDesk {
     const kind = route === "order-messages" ? "orders" : "serviceRequests";
     const id = ["service-detail", "order-messages"].includes(route) ? state.selected : "";
     const session = state.session;
-    const active = session && !session.queueReadOnly && (route === "order-messages" ||
+    const messaging = canUseMessages(session);
+    const active = messaging && (route === "order-messages" ||
       servicesAvailable(state) && ["services", "service-new", "service-detail"].includes(route));
-    const key = session ? JSON.stringify([state.mode, state.shopId, session.uid, session.admin, active ? route : "", id]) : "";
+    const key = session ? JSON.stringify([state.mode, state.shopId, session.uid, session.admin, messaging, active ? route : "", id]) : "";
     if (this.key === key) return;
     this.stop();
     this.key = key;
@@ -236,7 +259,7 @@ export class ServiceDesk {
     this.hasOlderMessages = false;
     this.demoMessageLimit = 100;
     this.submitStage = null;
-    this.threadVerified = this.local;
+    this.threadVerified = messaging && this.local;
     this.request = null;
     this.error = "";
     this.loading = Boolean(active);
@@ -279,7 +302,7 @@ export class ServiceDesk {
           return;
         }
         this.rows = rows.filter(item => item.id.startsWith("service-") && item.ownerId && (session.admin || item.ownerId === session.uid)).sort(newest);
-        const messages = rows.filter(item => item.thread === kind + "/" + id).sort((a, b) => a.createdAt - b.createdAt);
+        const messages = messaging ? rows.filter(item => item.thread === kind + "/" + id).sort((a, b) => a.createdAt - b.createdAt) : [];
         this.hasOlderMessages = messages.length > this.demoMessageLimit;
         this.messages = messages.slice(-this.demoMessageLimit);
         this.request = request ?? null;
@@ -304,19 +327,21 @@ export class ServiceDesk {
           this.loading = false;
         }), error));
       }
-      this.messageSource = query(collection(db, ...shopPath(state.shopId, kind, id, "messages")), orderBy("createdAt", "desc"));
-      unsub.push(onSnapshot(query(this.messageSource, limit(101)), { includeMetadataChanges: true }, handle(snapshot => {
-        if (!this.threadVerified && snapshot.metadata.fromCache) return;
-        this.threadVerified = true;
-        const latest = snapshot.docs.slice(0, 100).map(record).reverse();
-        if (!this.older.length) {
-          this.messageCursor = snapshot.docs[99] ?? null;
-          this.hasOlderMessages = snapshot.size > 100;
-        } else this.older = mergeMessages(this.older, this.messages);
-        this.messages = mergeMessages(this.older, latest);
-        if (kind === "orders") this.loading = false;
-        this.markRead();
-      }), error));
+      if (messaging) {
+        this.messageSource = query(collection(db, ...shopPath(state.shopId, kind, id, "messages")), orderBy("createdAt", "desc"));
+        unsub.push(onSnapshot(query(this.messageSource, limit(101)), { includeMetadataChanges: true }, handle(snapshot => {
+          if (!this.threadVerified && snapshot.metadata.fromCache) return;
+          this.threadVerified = true;
+          const latest = snapshot.docs.slice(0, 100).map(record).reverse();
+          if (!this.older.length) {
+            this.messageCursor = snapshot.docs[99] ?? null;
+            this.hasOlderMessages = snapshot.size > 100;
+          } else this.older = mergeMessages(this.older, this.messages);
+          this.messages = mergeMessages(this.older, latest);
+          if (kind === "orders") this.loading = false;
+          this.markRead();
+        }), error));
+      }
     }
     this.stop = () => unsub.forEach(stop => stop());
   }
@@ -368,13 +393,12 @@ export class ServiceDesk {
     const front = this.file;
     const back = this.backFile;
     const enhanced = this.enhanced;
-    const fields = serviceFields({ ...this.form, quantity: Number(this.form.quantity), details: this.form.details.trim(), size: this.form.size.trim() });
     const existing = ref ? (await getDocFromServer(ref)).exists() : Boolean(await demo.get("settings", id));
     if (existing) {
       await demo.remove("settings", draftKey).catch(() => {});
       return id;
     }
-    if (!offersService(this.shop, fields.service)) throw new Error("Choose a service this shop still offers.");
+    const fields = serviceFields({ ...this.form, quantity: Number(this.form.quantity), details: this.form.details.trim(), size: this.form.size.trim() }, this.shop);
     const current = this.key;
     const stage = (label, name, percent = null) => {
       if (this.key !== current) return;
@@ -468,6 +492,7 @@ export class ServiceDesk {
   }
 
   async send() {
+    if (!canUseMessages(this.session)) throw new Error("Only the customer and assigned shop staff can send messages.");
     const text = this.text.trim();
     if (!text || text.length > 1000) throw new Error("Enter a message of up to 1,000 characters.");
     const sender = { senderId: this.session.uid, senderRole: this.session.admin ? "Shop" : "Customer", text };
@@ -477,11 +502,13 @@ export class ServiceDesk {
       await this.localActivity(this.kind, this.id, this.request.ownerId, field);
       await this.reloadDemo();
     } else {
+      const key = this.key;
+      const trackActivity = await (this.activityReady ?? (this.shopId ? this.scopedAlerts : this.enhanced));
+      if (key !== this.key) throw new Error("The request changed. Reopen Messages and try again.");
       const ref = doc(collection(this.backend.db, ...shopPath(this.shopId, this.kind, this.id, "messages")));
       await runTransaction(this.backend.db, async tx => {
         if ((await tx.get(ref)).exists()) return;
-        const parent = this.shopId ? this.scopedAlerts : this.enhanced;
-        const request = parent
+        const request = trackActivity
           ? (await tx.get(doc(this.backend.db, ...shopPath(this.shopId, this.kind, this.id)))).data()
           : null;
         tx.set(ref, { ...sender, createdAt: serverTimestamp() });
@@ -514,7 +541,7 @@ const designKey = (id, side) => side === "back" ? id + "/back" : id;
 const manilaInput = value => value ? new Date(value + 8 * 3600000).toISOString().slice(0, 16) : "";
 
 export function inboxView(s, desk) {
-  if (s.session.queueReadOnly || !(desk.enhanced || desk.scopedAlerts)) return "";
+  if (!canUseMessages(s.session) || !(desk.enhanced || desk.scopedAlerts)) return "";
   const rows = desk.unread;
   if (!rows.length && !s.session.admin) return "";
   return `<section class="card stack service-inbox"><h2>${s.session.admin ? "Needs reply" : "Unread updates"} <span class="badge">${rows.length}</span></h2>
@@ -526,14 +553,14 @@ export function inboxView(s, desk) {
 }
 
 export function adminPriorities(s, desk) {
-  if (!s.session.admin || s.session.queueReadOnly || !(desk.enhanced || desk.scopedAlerts)) return "";
+  if (!s.session.admin || s.session.manageShops || !(desk.enhanced || desk.scopedAlerts)) return "";
   const sections = [
     ["Needs quote", [...desk.priorityRows.filter(r => ["Submitted","Declined"].includes(r.status))
-      .map(r => ["#service-detail/" + url(r.id), names.get(r.service), r.customerName]),
+      .map(r => ["#service-detail/" + url(r.id), serviceName(r.service, r.serviceLabel), r.customerName]),
       ...s.orders.filter(r => r.status === "Pending" && ["submitted","revised","declined"].includes(r.review?.stage))
         .map(r => ["#detail/" + url(r.id), r.fileName, r.studentName])]],
     ["Ready for pickup", [...desk.priorityRows.filter(r => r.status === "Ready for pickup")
-      .map(r => ["#service-detail/" + url(r.id), names.get(r.service), r.customerName]),
+      .map(r => ["#service-detail/" + url(r.id), serviceName(r.service, r.serviceLabel), r.customerName]),
       ...s.orders.filter(r => r.status === "Ready for Pickup").map(r => ["#detail/" + url(r.id), r.fileName, r.studentName])]],
   ];
   return `<div class="service-workspace service-priorities">${sections.map(([title, rows]) => `<section class="card stack">
@@ -558,6 +585,25 @@ function designPicker(s, desk, side, label) {
     </div>
   </fieldset>`;
 }
+
+export function messageInboxView(s, desk) {
+  if (!s.session?.admin || !canUseMessages(s.session)) return "";
+  const activity = desk.activity || [];
+  const reads = new Set(desk.unread.map(row => threadKey(row.kind, row.id)));
+  const threads = activity.filter(row => millis(row.customerAt) > 0)
+    .sort((a, b) => millis(b.customerAt) - millis(a.customerAt));
+  return `<div class="page-title"><div><h1>Messages</h1><p class="muted">Customer conversations for ${e(s.settings.name)}.</p></div></div>
+    <section class="stack" aria-label="Customer conversations">
+      ${threads.length ? threads.map(row => {
+        const order = row.kind === "orders" ? s.orders.find(order => order.id === row.id) : null;
+        const label = order ? order.studentName : row.kind === "orders" ? "Print request" : "Service request";
+        return `<a class="card service-row" href="#${row.kind === "orders" ? "order-messages" : "service-detail"}/${url(row.id)}">
+          <div><strong>${e(label)}</strong><p class="small">${e(order?.fileName || row.id.slice(-6).toUpperCase())} · ${e(date(row.customerAt))}</p></div>
+          ${reads.has(threadKey(row.kind, row.id)) ? '<span class="badge order-update">Unread</span>' : ""}
+        </a>`;
+      }).join("") : '<p class="card muted">Customer conversations will appear here. You can also open Messages from an individual request.</p>'}
+    </section>`;
+}
 const mergeMessages = (a, b) => [...new Map([...a,...b].map(row => [row.id,row])).values()]
   .sort((a,b) => millis(a.createdAt) - millis(b.createdAt) || a.id.localeCompare(b.id));
 const record = doc => ({ id: doc.id, ...doc.data({ serverTimestamps: "estimate" }) });
@@ -568,17 +614,30 @@ const disabled = state => state.busy || (!state.online && state.mode !== "demo")
 const field = (id, label, html) => `<label for="${id}">${label}</label>${html}`;
 
 function thread(s, desk, title) {
+  if (!canUseMessages(s.session)) return "";
   const order = s.route === "order-messages" ? s.orders.find(order => order.id === s.selected) : null;
   const customer = (order?.studentName ?? desk.request?.customerName ?? desk.request?.studentName)?.trim()
     || (s.session.admin ? "Customer" : s.session.name?.trim() || "Customer");
   const shop = s.settings?.name?.trim() || "Nano Print Alangilan";
-  return `<section class="card stack service-thread"><div><h2>${title}</h2>
-    <p class="muted">Visible to the customer and authorized shop staff.</p></div>
-    ${desk.hasOlderMessages ? `<button class="button outline" data-action="messages-more" ${disabled(s)}>Load older messages</button>` : ""}
-    <ol aria-label="Messages" role="log" class="service-messages" tabindex="0">${desk.messages.map(m => `<li class="${m.senderId === s.session.uid ? "own" : ""}"><strong>${e(m.senderRole === "Shop" ? shop : customer)}</strong> <small>${e(date(m.createdAt))}</small><p>${e(m.text)}</p></li>`).join("")}</ol>
-    ${!desk.threadVerified ? '<p class="muted">Connecting to messages…</p>' : !desk.messages.length ? '<p class="muted">No messages yet.</p>' : ""}
-    <form class="stack" id="service-message-form">
-      ${field("service-message", "Message", `<textarea id="service-message" rows="2" maxlength="1000" required ${desk.threadVerified ? disabled(s) : "disabled"}>${e(desk.text)}</textarea>`)}
+  const contact = s.session.admin ? customer : shop;
+  const filename = order?.fileName ?? desk.request?.fileName;
+  return `<section class="card service-thread" aria-labelledby="conversation-title">
+    <header class="conversation-heading">
+      <span class="pdf-icon">${icon("message")}</span>
+      <div><h2 id="conversation-title">${title}</h2>
+        <p><strong>${e(contact)}</strong>${filename ? `<span class="small">${e(filename)}</span>` : ""}</p>
+      </div>
+    </header>
+    <div class="conversation-body">
+      ${desk.hasOlderMessages ? `<button class="button outline" data-action="messages-more" ${disabled(s)}>Load older messages</button>` : ""}
+      <ol aria-label="Messages" role="log" class="service-messages" tabindex="0">${desk.messages.map(m => `<li class="${m.senderId === s.session.uid ? "own" : ""}">
+        <div class="message-heading"><strong>${e(m.senderRole === "Shop" ? shop : customer)}</strong><small>${e(date(m.createdAt))}</small></div>
+        <p>${e(m.text)}</p>
+      </li>`).join("")}</ol>
+      ${!desk.threadVerified ? '<p class="conversation-empty" role="status">Connecting to messages…</p>' : !desk.messages.length ? '<p class="conversation-empty">No messages yet.</p>' : ""}
+    </div>
+    <form class="conversation-compose" id="service-message-form">
+      <div>${field("service-message", "Message", `<textarea id="service-message" rows="2" maxlength="1000" placeholder="Write a message…" required ${desk.threadVerified ? disabled(s) : "disabled"}>${e(desk.text)}</textarea>`)}</div>
       <button class="button" ${desk.threadVerified ? disabled(s) : "disabled"}>Send message</button>
     </form></section>`;
 }
@@ -594,7 +653,7 @@ export function serviceView(s, desk, pickup = "") {
   if (desk.loading) return head + '<p class="notice" role="status">Loading…</p>';
   if (s.route === "order-messages") return head + thread(s, desk, s.session.admin ? "Message customer" : "Message shop");
   if (s.route === "services") {
-    const row = r => `<a class="card service-row" href="#service-detail/${url(r.id)}"><div><strong>${e(names.get(r.service))}</strong><p class="muted">${e(s.session.admin ? r.customerName : date(r.createdAt))}</p></div><span class="badge">${e(r.status)}</span></a>`;
+    const row = r => `<a class="card service-row" href="#service-detail/${url(r.id)}"><div><strong>${e(serviceName(r.service, r.serviceLabel))}</strong><p class="muted">${e(s.session.admin ? r.customerName : date(r.createdAt))}</p></div><span class="badge">${e(r.status)}</span></a>`;
     if (!desk.rows.length) return head + '<section class="card empty"><h2>No service requests yet</h2><p>Requests and shop quotes appear here.</p></section>';
     if (!s.session.admin) return head + inboxView(s, desk) + `<div class="stack">${desk.rows.map(row).join("")}</div>`;
     const groups = [
@@ -615,7 +674,7 @@ export function serviceView(s, desk, pickup = "") {
     const services = offeredServices(s.settings);
     if (!services.length) return head + '<p class="notice">This shop has no online services listed.</p>';
     const validService = offersService(s.settings, f.service);
-    const startingPrice = validService && s.settings.serviceCatalog?.[f.service];
+    const startingPrice = validService && startingServicePrice(s.settings, f.service);
     return head + `<form id="service-request-form" class="card stack service-form">
       <p class="muted">${e(s.settings.name)} will confirm availability, total price, and pickup before you approve.</p>
       ${field("service-choice", "Service", `<select id="service-choice" required>
@@ -644,7 +703,7 @@ export function serviceView(s, desk, pickup = "") {
     pickupAt: manilaInput(r.quoteDetails?.pickupAt) };
   const change = (label, action, primary = false) => `<button class="button ${primary ? "" : "outline"}" data-action="service-update" data-next="${action}" data-version="${r.version}" ${disabled(s)}>${label}</button>`;
   return head + `<div class="stack">
-    <section class="card stack service-form"><div class="service-row"><h2>${e(names.get(r.service))}</h2><span class="badge">${e(r.status)}</span></div>
+    <section class="card stack service-form"><div class="service-row"><h2>${e(serviceName(r.service, r.serviceLabel))}</h2><span class="badge">${e(r.status)}</span></div>
       ${staff ? `<p><strong>Customer</strong> ${e(r.customerName)}</p>` : ""}
       <p><strong>Quantity</strong> ${r.quantity}</p>
       ${r.sides ? `<p><strong>Print sides</strong> ${e(r.sides)}</p>` : ""}
@@ -670,7 +729,8 @@ export function serviceView(s, desk, pickup = "") {
         <p id="service-quote-total"><strong>Total</strong> ${pesos((Number(quote.quote) || 0) + (Number(quote.extras) || 0))}</p>
         ${field("service-pickup-at", "Pickup date and time (PH time)", `<input id="service-pickup-at" type="datetime-local" required value="${e(quote.pickupAt)}">`)}` : ""}
       ${field("service-pickup", desk.enhanced ? "Pickup instructions" : "Pickup schedule and instructions", `<textarea id="service-pickup" maxlength="250" rows="2" required>${e(quote.pickup)}</textarea>`)}
-      <button class="button" ${disabled(s)}>Send quote</button></form>` : ""}
+      ${r.status === "Quoted" ? '<p class="notice" role="status"><strong>Quote sent.</strong> Waiting for customer approval.</p>' : ""}
+      <button class="button" ${disabled(s)}>${s.busy ? "Please wait…" : r.quote ? "Send updated quote" : "Send quote"}</button></form>` : ""}
     ${pickup}
     ${thread(s, desk, staff ? "Message customer" : "Message shop")}
   </div>`;

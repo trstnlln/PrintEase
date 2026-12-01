@@ -34,6 +34,7 @@ internal class NativeOrderHistory {
         until: String,
         previous: Page?,
     ): Page {
+        check(!session.manageShops) { "Order history is available to shop staff and customers." }
         val request = id.trim()
         require(request.isEmpty() || request.matches(Regex("[A-Za-z0-9_-]{1,128}"))) {
             "Enter a valid full request ID."
@@ -58,6 +59,7 @@ internal class NativeOrderHistory {
             val skip = previous?.offset ?: 0
             val matches =
                 orders
+                    .filter { !session.admin || !it.status.active }
                     .filter { order ->
                         if (request.isNotEmpty()) order.id == request
                         else
@@ -72,13 +74,17 @@ internal class NativeOrderHistory {
         if (request.isNotEmpty()) {
             val found = db.collection("orders").document(request).get(Source.SERVER).await()
             return Page(
-                listOfNotNull(found.data?.let { PrintOrder.fromMap(found.id, it) }),
+                listOfNotNull(found.data?.let { PrintOrder.fromMap(found.id, it) }
+                    ?.takeIf { !session.admin || !it.status.active }),
                 null,
                 -1,
             )
         }
         var query: Query = db.collection("orders")
-        if (!session.admin) query = query.whereEqualTo("ownerId", session.uid)
+        query =
+            if (session.admin)
+                query.whereIn("status", OrderStatus.entries.filterNot { it.active }.map { it.label })
+            else query.whereEqualTo("ownerId", session.uid)
         if (start != null) query = query.whereGreaterThanOrEqualTo("createdAt", start)
         if (end != null) query = query.whereLessThan("createdAt", end)
         query = query.orderBy("createdAt", Query.Direction.DESCENDING)
@@ -112,6 +118,7 @@ internal fun OrderHistoryScreen(
     session: Session,
     orders: List<PrintOrder>,
     open: (PrintOrder) -> Unit,
+    refreshVersion: Int,
 ) {
     var id by rememberSaveable(session.uid) { mutableStateOf("") }
     var from by rememberSaveable(session.uid) { mutableStateOf("") }
@@ -134,6 +141,12 @@ internal fun OrderHistoryScreen(
                 busy = false
             }
         }
+    }
+    var viewedRefresh by remember { mutableIntStateOf(refreshVersion) }
+    LaunchedEffect(session.uid, session.admin, refreshVersion) {
+        val refreshed = refreshVersion != viewedRefresh
+        viewedRefresh = refreshVersion
+        if (!busy && (refreshed || session.admin && results == null)) search(false)
     }
     Column(
         Modifier.widthIn(max = 700.dp)

@@ -46,12 +46,12 @@ export async function openPdf(bytes){if(bytes.byteLength>MAX_BYTES)throw new Err
 export async function renderPage(doc,page,canvas){const pdfPage=await doc.getPage(page),base=pdfPage.getViewport({scale:1}),scale=Math.min(2,900/base.width),viewport=pdfPage.getViewport({scale});canvas.width=viewport.width;canvas.height=viewport.height;await pdfPage.render({canvasContext:canvas.getContext('2d'),viewport}).promise;}
 
 export async function renderPrintPage(doc, number, canvas, options, {
- landscape, showMargins = true, dpi: printDpi, signal
+ showMargins = true, dpi: printDpi, signal
 } = {}) {
  signal?.throwIfAborted();
  const { printGeometry } = await import('./paper.mjs');
  const page = await abortable(doc.getPage(number), signal), source = page.getViewport({ scale: 1 });
- const geometry = printGeometry(options.paper, source.width, source.height, options.actualSize, landscape);
+ const geometry = printGeometry(options.paper, source.width, source.height, options.actualSize);
  const { sheetW, sheetH, margin, scale, x, y, clipped } = geometry;
  const dpi = printDpi ? Math.min(printDpi, 4400 / Math.max(sheetW, sheetH)) : Math.min(2, 1000 / Math.max(sheetW, sheetH));
  canvas.width = Math.ceil(sheetW * dpi);
@@ -78,5 +78,5 @@ export async function renderPrintPage(doc, number, canvas, options, {
   ctx.setLineDash([4, 4]);
   ctx.strokeRect(margin * dpi, margin * dpi, (sheetW - 2 * margin) * dpi, (sheetH - 2 * margin) * dpi);
  }
- return clipped;
+ return { clipped, sheetW, sheetH };
 }

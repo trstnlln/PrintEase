@@ -1,6 +1,7 @@
 import { collection, doc, onSnapshot, query, serverTimestamp, setDoc, where } from "firebase/firestore";
 import { shopPath } from "./shop-scope.mjs";
 
+export const canUseMessages = session => !!session && !session.manageShops;
 export const millis = value => value?.toMillis?.() ?? value ?? 0;
 export const threadKey = (kind, id) => kind + "--" + id;
 export const scopedKey = (shopId, key) => shopId ? shopId + "--" + key : key;

@@ -30,6 +30,7 @@ data class OrderReview(
     val addons: List<String> = emptyList(),
     val note: String = "",
     val quote: Long? = null,
+    val otherAddon: String? = null,
 ) {
     init {
         require(
@@ -38,14 +39,15 @@ data class OrderReview(
         )
     }
 
-    fun toMap() =
-        mapOf(
-            "stage" to stage.key,
-            "version" to version,
-            "addons" to addons,
-            "note" to note,
-            "quote" to quote,
-        )
+    fun toMap(): Map<String, Any?> =
+        buildMap {
+            put("stage", stage.key)
+            put("version", version)
+            put("addons", addons)
+            put("note", note)
+            put("quote", quote)
+            otherAddon?.let { put("otherAddon", it) }
+        }
 
     companion object {
         fun fromMap(map: Map<*, *>): OrderReview =
@@ -55,6 +57,7 @@ data class OrderReview(
                 (map["addons"] as List<*>).map { it as String },
                 map["note"] as String,
                 (map["quote"] as? Number)?.toLong(),
+                map["otherAddon"] as? String,
             )
     }
 }

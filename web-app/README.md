@@ -1,8 +1,8 @@
 # PrintEase Web
 
-An iPhone-friendly web companion to the Kotlin Android app. Both clients share Firebase project **printease-ce44e**, accounts, orders and administrator grants. New PDFs use a private hosted document service backed by Sites managed R2 storage; Firebase Storage billing is not required.
+An iPhone-friendly web companion to the Kotlin Android app. Both clients use Firebase project **printease-ce44e** and share accounts and Nano Print orders. The web app also supports Gigaprint and other added shops. New PDFs use a private hosted document service backed by Sites managed R2 storage; Firebase Storage billing is not required.
 
-Website: https://printease-campus.consideratefennel8.chatgpt.site
+Website: https://printease-ce44e.web.app
 
 The Site is currently public. Visitors can reach the sign-in page, then must sign in to access their PrintEase orders and PDFs.
 
@@ -17,11 +17,11 @@ Explore the demo first is a separate local experience. Demo files and orders do 
 
 ## Firebase setup
 
-Follow [Firebase setup](../docs/FIREBASE_SETUP.md). Enable the intended sign-in providers, open the existing `(default)` Firestore database, and publish the current rules and composite index. Do not create a second database when Firebase says one already exists.
+Follow [Firebase setup](../docs/FIREBASE_SETUP.md). Enable the intended sign-in providers, open the existing `(default)` Firestore database, and publish the current rules and composite indexes. Do not create a second database when Firebase says one already exists.
 
-Add `printease-campus.consideratefennel8.chatgpt.site` under Authentication → Settings → Authorized domains. The public web config lives in `src/config.mjs`; it is not a service-account secret. Keep Google enabled, add Android fingerprints for native Google login, and test the real account chooser on your device. Safari may need permission for the sign-in pop-up.
+Add `printease-ce44e.web.app` under Authentication → Settings → Authorized domains. The public web config lives in `src/config.mjs`; it is not a service-account secret. Keep Google enabled, add Android fingerprints for native Google login, and test the real account chooser on your device. Safari may need permission for the sign-in pop-up.
 
-Administrators use a console-created `admins/<uid>` document with boolean `enabled: true`, or an existing trusted `admin: true` custom claim. There is no live role selector.
+PrintEase Admin accounts use a console-created `admins/<uid>` document with boolean `enabled: true` or a trusted `admin: true` custom claim. They manage shops and staff. Customers can access their own requests, and assigned Shop Staff can access their shop’s requests.
 
 ## Private PDFs without Firebase Storage billing
 
@@ -32,9 +32,9 @@ Administrators use a console-created `admins/<uid>` document with boolean `enabl
 | GET `/api/status` | Public readiness and size limit |
 | PUT `/api/uploads/<sha256>` | Upload up to 15 MB to the authenticated user's namespace |
 | GET `/api/uploads/<sha256>` | Read the signed-in user's own upload |
-| GET `/api/documents/<order-id>` | Read a saved order's PDF as its owner or shop administrator |
+| GET `/api/documents/<order-id>` | Read a saved order's PDF as its owner or assigned Shop Staff |
 
-Each private request carries a Firebase ID token. The Worker verifies the original token through Firebase before using its UID/claims, then checks the order and administrator grant through Firestore. Decoding a token alone never grants access. PDFs have immutable, content-addressed keys under `hosted/<uid>/<sha256>.pdf`. There are no public bearer download links and no API deletion endpoint that could race an uncertain order write.
+Each private request carries a Firebase ID token. The Worker verifies the original token through Firebase before using its UID/claims, then checks order ownership and shop staff assignment through Firestore. Decoding a token alone never grants access. PDFs have immutable, content-addressed keys under `hosted/<uid>/<sha256>.pdf`. There are no public bearer download links and no API deletion endpoint that could race an uncertain order write.
 
 The backend checks body size, PDF signature and SHA-256. Page counting and full PDF parsing run in the clients; the shop still reviews the document and final price.
 
@@ -55,7 +55,7 @@ The build outputs public assets plus the self-contained Worker at `dist/server/i
 
 ### Firebase Hosting
 
-Deploy the web frontend to `printease-ce44e.web.app`. The Firebase build uses the existing private file Worker for PDFs, shop photos and alerts, including existing files. Deploy the current Worker first so it accepts requests from the two Firebase Hosting domains. The Worker still checks Firebase ID tokens on private requests. The Firebase deploy publishes the public assets and excludes the Worker bundle.
+Deploy the web frontend to `printease-ce44e.web.app`. The Firebase build uses the existing private file Worker for PDFs, shop photos and alerts, including existing files. For this release, publish the matching Worker and [Firestore rules and indexes](../docs/FIREBASE_SETUP.md#4-publish-rules-and-indexes) before updating Hosting. Wait for the staff History index to finish building. Firebase Hosting serves the public assets. The separate Worker verifies Firebase ID tokens for private requests.
 
 From the repository root, with a Firebase project account that can deploy Hosting:
 
@@ -76,15 +76,15 @@ PDF.js, its worker and their license are bundled locally. The service worker cac
 
 The GitHub workflow runs Android unit/UI host tests, lint and builds; web unit/DOM tests, actual PDF parser tests, Worker authorization/storage tests, production build checks, cloud-function tests and a real Firebase Web SDK integration against Auth/Firestore/Storage emulators.
 
-The integration uses the actual hosted Worker with an in-memory R2 test binding and Firebase emulators. It checks stable request retries, private file access, owner/admin isolation, queue updates, console administrator grants and same-account refresh without a transient sign-out. It does not contact the production project.
+The integration uses the actual hosted Worker with an in-memory R2 test binding and Firebase emulators. It checks stable request retries, private file access, customer and assigned staff access, queue updates, console administrator grants and same-account refresh without a transient sign-out. It does not contact the production project.
 
-Physical iPhone Safari testing and the real Google account chooser remain device checks. Browser visual QA was unavailable because the managed environment did not expose its required browser-control tool.
+Mobile browser tests cover scrolling and pull to refresh. Physical iPhone Safari and the real Google account chooser still need device testing.
 
 ## Product limits
 
 The default shop display name is **Nano Print Alangilan**, near BSU Alangilan. The owner provided Neptune St., Golden Country Homes, Alangilan, Batangas City and hours 6:00 AM–10:00 PM; opening days and actual prices remain unconfirmed. Details, pickup hours, rates and accepting-orders status are editable by the administrator. Selected pages determine the printed-side charge; duplex reduces sheets, not charged sides. Each order keeps its submitted quote.
 
-Live actions require internet over Wi-Fi or cellular data. Bluetooth is not used. Payment and pickup happen at the physical shop. There is no online payment or direct printer integration. Opt-in web push supports compatible browsers, including iPhone Home Screen apps on iOS 16.4 or later. Android uses periodic WorkManager checks, which may be delayed by the OS; optional FCM functions are separate. The dashboard starts with the 500 newest print orders. Use **Find older orders** to search by full request ID or filter by Philippine dates, and **Load older messages** to browse the chat history.
+Live actions require internet over Wi-Fi or cellular data. Bluetooth is not used. Payment and pickup happen at the physical shop. There is no online payment or direct printer integration. Opt-in web push supports compatible browsers, including iPhone Home Screen apps on iOS 16.4 or later. Android uses periodic WorkManager checks, which may be delayed by the OS; optional FCM functions are separate. The dashboard starts with the 500 newest print orders per shop. Staff use **History** for closed requests. Customers use **Find older orders**. Both views can search by full request ID or Philippine dates. Use **Load older messages** to browse the chat history.
 
 Local draft files can be cleared by Safari storage pressure or website-data removal. Sign-out clears the current draft. Demo data remains separate from live accounts.
 
@@ -92,7 +92,7 @@ Page selections support up to five separate ranges, or all pages. Both clients r
 
 ## Pickup experience and background alerts
 
-Administrators set a pickup estimate on a Pending, Accepted or Printing request. Students see the estimate separately from the queue number. The estimate is editable and never changes the saved quote. After publishing the current Firestore rules, staff enter the private eight-character code from the customer’s ready print or service request. Firestore verifies the code before marking the request Completed. Staff can then record the amount received at the counter.
+Assigned Shop Staff set a pickup estimate on a Pending, Accepted or Printing request. Students see the estimate separately from the queue number. The estimate is editable and never changes the saved quote. After publishing the current Firestore rules, staff enter the private eight-character code from the customer’s ready print or service request. Firestore verifies the pickup code. The same transaction records the amount received from the customer and marks the request Completed.
 
 Students can use **Print this again** on a closed order with an available PDF. It downloads and validates a new draft, preserves the original, and requires a fresh review at current rates. It never automatically submits a repeat request.
 

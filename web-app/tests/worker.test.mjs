@@ -75,8 +75,11 @@ test('order PDFs are private even if the upstream database returns another stude
  const s=await setup();await s.call('/api/uploads/'+s.hash,{method:'PUT',body:s.bytes});s.state.order=s.order('student');
  assert.equal((await s.call('/api/documents/request')).status,200);
  assert.equal((await s.call('/api/documents/request',{uid:'other'})).status,403);
- s.state.roles.add('shop-admin');assert.equal((await s.call('/api/documents/request',{uid:'shop-admin'})).status,200);
- assert.equal((await s.call('/api/documents/request',{uid:'claim-admin',jwt:token('claim-admin',{admin:true})})).status,200);
+ s.state.assignments.set('shop-admin','nano');assert.equal((await s.call('/api/documents/request',{uid:'shop-admin'})).status,200);
+ s.state.roles.add('platform-admin');
+ s.state.assignments.set('platform-admin','nano');
+ assert.equal((await s.call('/api/documents/request',{uid:'platform-admin'})).status,403);
+ assert.equal((await s.call('/api/documents/request',{uid:'claim-admin',jwt:token('claim-admin',{admin:true})})).status,403);
  s.state.order.fields.storagePath.stringValue='hosted/other/'+s.hash+'.pdf';assert.equal((await s.call('/api/documents/request')).status,409);
 });
 test('the PDF API never deletes uploaded bytes, including after an uncertain order save',async()=>{
@@ -158,7 +161,7 @@ test('a service design is downloadable only by its customer and authorized shop 
  assert.equal((await s.call(download, { jwt: null })).status, 401);
  assert.equal((await s.call(download, { uid: 'another-customer' })).status, 403);
  assert.equal((await s.call(download)).status, 200);
- s.state.roles.add('shop-admin');
+ s.state.assignments.set('shop-admin','nano');
  const file = await s.call(download, { uid: 'shop-admin' });
  assert.equal(file.status, 200);
  assert.equal(file.headers.get('Cache-Control'), 'private, no-store');
@@ -186,7 +189,7 @@ test('service retention deletes both private sides for expired cancelled request
  assert.deepEqual(new Uint8Array(await pdf.arrayBuffer()), other);
  const sweep = '/api/document-retention?kind=serviceRequests';
  assert.equal((await s.call(sweep, { method: 'POST' })).status, 403);
- s.state.roles.add('shop-admin');
+ s.state.assignments.set('shop-admin','nano');
  const run = () => s.call(sweep, { method: 'POST', uid: 'shop-admin' }).then(response => response.json());
  assert.equal((await run()).removed, 0);
  s.state.service.fields.updatedAt.timestampValue = new Date(Date.now() - 8 * 86400000).toISOString();
@@ -207,7 +210,7 @@ test('orphan cleanup protects recent uploads and keeps a late submission readabl
  s.bucket.objects.get(key).uploaded = new Date(Date.now() - 8 * 86400000);
  const scan = '/api/document-retention?kind=';
  assert.equal((await s.call(scan+'orphan-uploads',{method:'POST'})).status,403);
- s.state.roles.add('shop-admin');
+ s.state.assignments.set('shop-admin','nano');
  const sweep = kind => s.call(scan+kind,{method:'POST',uid:'shop-admin'}).then(res=>res.json());
  assert.equal((await sweep('orphan-uploads')).moved,1);
  assert.equal((await s.call('/api/uploads/'+id+'/'+s.hash,{method:'HEAD'})).status,404);

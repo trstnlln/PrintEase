@@ -62,6 +62,14 @@ fun ShopSettingsContent(
                     )
                 }
                 .getOrNull()
+    var customServices by remember {
+        mutableStateOf(settings.customServices.mapValues { (_, service) ->
+            service.name to service.price.takeIf { it > 0 }?.toString().orEmpty()
+        })
+    }
+    val servicesValid = customServices.values.all { (label, price) ->
+        label.isNotBlank() && (price.isBlank() || price.toLongOrNull() in 0L..MAX_SERVICE_STARTING_PRICE)
+    }
     val version = rememberSaveable { settings.version }
     val valid =
         name.trim().length in 2..100 &&
@@ -74,7 +82,7 @@ fun ShopSettingsContent(
                 (email.length <= 254 &&
                     android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches())) &&
             validFacebookUrl(facebook.trim()) &&
-            (!scheduleAvailable || !scheduleOn || schedule != null)
+            servicesValid && (!scheduleAvailable || !scheduleOn || schedule != null)
     Column(
         Modifier.widthIn(max = 700.dp)
             .fillMaxSize()
@@ -179,6 +187,45 @@ fun ShopSettingsContent(
             Text(
                 "Base rates: ₱1–₱1,000. Legal surcharge: ₱0–₱1,000.",
                 style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Panel(Modifier.fillMaxWidth()) {
+            Text("Shop services", style = MaterialTheme.typography.titleLarge)
+            for (slot in customServiceSlots) {
+                val service = customServices[slot] ?: continue
+                key(slot) {
+                    OutlinedTextField(
+                        service.first,
+                        { customServices = customServices + (slot to (it.take(60) to service.second)) },
+                        label = { Text("Service name") },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        service.second,
+                        { customServices = customServices + (slot to (service.first to it.filter(Char::isDigit).take(7))) },
+                        label = { Text("Starting price (optional)") },
+                        prefix = { Text("₱") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                        singleLine = true,
+                    )
+                    PressTextButton({ customServices = customServices - slot }, enabled = !busy) {
+                        Text("Remove service")
+                    }
+                }
+            }
+            val freeSlot = customServiceSlots.firstOrNull { it !in customServices }
+            if (freeSlot != null) {
+                PressOutlinedButton({
+                    customServices = customServices + (freeSlot to ("" to ""))
+                }, enabled = !busy) { Text("Add service") }
+            }
+            if (!servicesValid) Text(
+                "Enter a service name and a whole-peso price up to ₱1,000,000.",
+                color = MaterialTheme.colorScheme.error,
             )
         }
         if (scheduleAvailable)
@@ -346,6 +393,10 @@ fun ShopSettingsContent(
                         ratesConfirmed,
                         schedule,
                         paperStock,
+                        serviceCatalog = settings.serviceCatalog,
+                        customServices = customServices.mapValues { (_, service) ->
+                            CustomShopService(service.first.trim(), service.second.toLongOrNull() ?: 0)
+                        },
                     )
                 )
             },

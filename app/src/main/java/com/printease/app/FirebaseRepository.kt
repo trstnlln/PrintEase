@@ -109,7 +109,8 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                             mutable.value =
                                 if (
                                     previous.session?.uid == session.uid &&
-                                        previous.session.admin == session.admin
+                                        previous.session.admin == session.admin &&
+                                        previous.session.manageShops == session.manageShops
                                 )
                                     previous.copy(session = session, connecting = false)
                                 else ShopState(session = session)
@@ -178,7 +179,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                                     mutable.value =
                                         mutable.value.copy(printToolsAvailable = available)
                             }
-                            scope.launch { bindQueue(currentGeneration, session.admin) }
+                            if (!manageShops) scope.launch { bindQueue(currentGeneration, session.admin) }
                             if (PickupAlerts.enabled(context))
                                 scope.launch { runCatching { PickupAlerts.register(context) } }
                             settingsListener =
@@ -217,6 +218,7 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                                             }
                                         }
                                     }
+                            if (manageShops) return@launch
                             var query =
                                 db.collection("orders")
                                     .orderBy(
@@ -327,8 +329,9 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
     override fun demoSignIn(admin: Boolean) =
         error("Demo role switching is not available in the live app.")
 
-    override fun refresh() {
+    override suspend fun refresh() {
         authListener.onAuthStateChanged(auth)
+        sessionJob?.join()
     }
 
     override fun signOut() {
@@ -637,8 +640,16 @@ class FirebaseRepository(private val context: Context) : ShopRepository {
                         "Shop details changed. Refresh and try again."
                     }
                     val updated = settings.copy(version = old.version + 1).toMap()
-                    val catalog = previous?.get("serviceCatalog")
-                    tx.set(ref, if (catalog == null) updated else updated + ("serviceCatalog" to catalog))
+                    tx.set(ref, updated)
+                    if (previous?.containsKey("customServices") == true || "customServices" in updated) {
+                        tx.set(
+                            db.collection("shopServiceCatalogs").document("nano"),
+                            mapOf(
+                                "version" to old.version + 1,
+                                "customServices" to (updated["customServices"] ?: emptyMap<String, Any>()),
+                            ),
+                        )
+                    }
                 }
                 .await()
         }

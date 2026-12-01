@@ -68,7 +68,10 @@ class DemoRepository(context: Context, private val documents: Documents) : ShopR
             ShopState(
                 session =
                     if (admin)
-                        Session("demo-admin", "Nano Print Alangilan", "admin@demo.local", true)
+                        Session(
+                            "demo-admin", "Nano Print Alangilan", "admin@demo.local", true,
+                            manageShops = false,
+                        )
                     else Session("demo-student", "Alex Reyes", "student@demo.local", false),
                 reviewAvailable = true,
                 paperSizesAvailable = true,

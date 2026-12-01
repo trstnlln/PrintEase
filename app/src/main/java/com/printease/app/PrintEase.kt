@@ -16,6 +16,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -39,9 +42,12 @@ fun PrintEase(
     val authContext = LocalContext.current
     val state by model.shop.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
+    val refreshing by model.refreshing.collectAsStateWithLifecycle()
+    val refreshVersion by model.refreshVersion.collectAsStateWithLifecycle()
+    val pullRefresh = rememberPullToRefreshState()
     val authError by model.authError.collectAsStateWithLifecycle()
     val progress by model.progress.collectAsStateWithLifecycle()
-    val route by model.route.collectAsStateWithLifecycle()
+    val requestedRoute by model.route.collectAsStateWithLifecycle()
     val selected by model.selectedId.collectAsStateWithLifecycle()
     val requestedAddons by model.addons.collectAsStateWithLifecycle()
     val revisionNote by model.revisionNote.collectAsStateWithLifecycle()
@@ -77,6 +83,10 @@ fun PrintEase(
         model.messages.collect { snackbar.showSnackbar(it, duration = SnackbarDuration.Long) }
     }
     val session = state.session
+    val route =
+        if (session?.manageShops == true && requestedRoute !in listOf("home", "account", "settings"))
+            "home"
+        else requestedRoute
     val selectedService by model.selectedService.collectAsStateWithLifecycle()
     val historical by model.historicalOrder.collectAsStateWithLifecycle()
     val historyId = historical?.id?.takeIf { it == selected }
@@ -91,11 +101,12 @@ fun PrintEase(
     }
     var deskEnhanced by remember(session?.uid, session?.admin) { mutableStateOf(BuildConfig.DEMO) }
     var deskAlerts by
-        remember(session?.uid, session?.admin) { mutableStateOf(emptyList<DeskAlert>()) }
-    LaunchedEffect(session?.uid, session?.admin) {
+        remember(session?.uid, session?.admin, session?.manageShops) { mutableStateOf(emptyList<DeskAlert>()) }
+    LaunchedEffect(session?.uid, session?.admin, session?.manageShops) {
         if (session != null) {
             deskEnhanced = model.serviceDesk.enhancements()
-            if (deskEnhanced) model.serviceDesk.alerts(session).catch {}.collect { deskAlerts = it }
+            if (deskEnhanced && !session.manageShops)
+                model.serviceDesk.alerts(session).catch {}.collect { deskAlerts = it }
         }
     }
     val mainRoute = route in listOf("home", "orders", "account")
@@ -104,6 +115,7 @@ fun PrintEase(
             "settings" -> "account"
             "services" -> "home"
             "order-messages" -> "detail"
+            "detail" -> if (historyId != null) "history" else "orders"
             else -> "orders"
         }
     BackHandler(enabled = session != null && !mainRoute) { if (!busy) model.navigate(backRoute) }
@@ -121,7 +133,7 @@ fun PrintEase(
                                     "request" -> "New print request"
                                     "settings" -> "Shop settings"
                                     "services" -> "Service requests"
-                                    "history" -> "Find print orders"
+                                    "history" -> if (session.admin) "Print history" else "Find print orders"
                                     "order-messages" -> "Order messages"
                                     else -> "Order details"
                                 },
@@ -157,9 +169,9 @@ fun PrintEase(
         bottomBar = {
             if (session != null && mainRoute)
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    listOf(
+                    listOfNotNull(
                             Triple("home", "Home", Icons.Default.GridView),
-                            Triple(
+                            if (session.manageShops) null else Triple(
                                 "orders",
                                 if (session.admin) "Queue" else "Orders",
                                 Icons.AutoMirrored.Filled.ReceiptLong,
@@ -181,7 +193,12 @@ fun PrintEase(
         },
     ) { insets ->
         Box(
-            Modifier.fillMaxSize().padding(insets).imePadding(),
+            Modifier.fillMaxSize().padding(insets).imePadding().pullToRefresh(
+                isRefreshing = refreshing,
+                state = pullRefresh,
+                enabled = session != null && (!busy || refreshing) && preview == null && draftPreview < 0 && !signOut,
+                onRefresh = model::refresh,
+            ),
             contentAlignment = Alignment.TopCenter,
         ) {
             when {
@@ -256,14 +273,14 @@ fun PrintEase(
                         session,
                         state.orders,
                         model::openHistoryOrder,
+                        refreshVersion,
                     )
                 route == "services" ->
                     ServiceRequestsContent(
                         model.serviceDesk,
                         model.documents,
                         session,
-                        state.settings.acceptingOrders,
-                        state.settings.name,
+                        state.settings,
                         deskEnhanced,
                         deskAlerts,
                         selectedService,
@@ -325,7 +342,7 @@ fun PrintEase(
                             onEdit = { model.editCorrection(order) },
                             onCleanup = { model.cleanupPdf(order.id) },
                             onSaveFile = { index -> downloadPdf(order, index) },
-                            onMessages = { model.navigate("order-messages") },
+                            onMessages = if (session.manageShops) null else { { model.navigate("order-messages") } },
                             securePickup = securePickup,
                             pickupPanel = {
                                 if (securePickup)
@@ -377,6 +394,8 @@ fun PrintEase(
                         settings = state.settings,
                         onSettings = { model.navigate("settings") },
                     )
+                session.manageShops ->
+                    EmptyPanel("Shop administration", "Open PrintEase on the web to manage shops and staff.")
                 else ->
                     Dashboard(
                         state,
@@ -413,6 +432,11 @@ fun PrintEase(
                         hasDraft = pdf != null,
                     )
             }
+            if (session != null) PullToRefreshDefaults.Indicator(
+                state = pullRefresh,
+                isRefreshing = refreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
         }
     }
     if (signOut)

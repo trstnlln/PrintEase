@@ -9,7 +9,11 @@ const keyFor = (kind, id, record, shopId = "") => ["pickup", ...shopPath(shopId,
 const privateCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), n => alphabet[n & 31]).join("");
 export const normalizePickupCode = value => value.toUpperCase().replace(/[\s-]/g, "");
 export const validPickupCode = value => /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/.test(normalizePickupCode(value));
-export const validPaidAmount = value => Number.isSafeInteger(value) && value > 0 && value <= 200000000;
+const validPaidAmount = value => Number.isSafeInteger(value) && value > 0 && value <= 200000000;
+const amountAtPickup = (kind, request) => kind === "orders" ? request.review?.quote ?? request.estimatedCost : request.quote;
+const completed = (kind, request, time, serviceTime) => kind === "orders"
+  ? { status: "Completed", note: "", updatedAt: time, completedAt: time }
+  : { status: "Completed", version: request.version + 1, updatedAt: serviceTime };
 
 export class PickupDesk {
   constructor(refresh) {
@@ -54,7 +58,7 @@ export class PickupDesk {
     const kind = state.route === "service-detail" ? "serviceRequests" : "orders";
     const request = state.route === "service-detail" ? service?.request :
       state.route === "detail" ? state.orders.find(order => order.id === state.selected) : null;
-    const active = session && this.available && request && (ready(kind, request.status) || request.status === "Completed");
+    const active = session && !session.manageShops && this.available && request && (ready(kind, request.status) || request.status === "Completed");
     const detail = active ? [account, kind, request.id, request.status].join("/") : "";
     this.session = session;
     this.request = request;
@@ -66,6 +70,7 @@ export class PickupDesk {
     this.stop = () => {};
     this.code = "";
     this.payment = null;
+    this.paymentLoading = active && request.status === "Completed";
     this.error = "";
     if (!active) return;
     const update = fn => value => {
@@ -73,10 +78,11 @@ export class PickupDesk {
       fn(value);
       this.refresh();
     };
-    const failed = update(() => { this.error = "Pickup details could not load. Check your connection."; });
+    const failed = update(() => { this.paymentLoading = false; this.error = "Pickup details could not load. Check your connection."; });
     if (request.status === "Completed") {
-      if (local) storage.get("settings", keyFor(kind, request.id, "payment")).then(update(record => { this.payment = record; }), failed);
-      else this.stop = onSnapshot(this.ref(kind, request.id, "payment"), update(snap => { this.payment = snap.data(); }), failed);
+      const showPayment = update(record => { this.paymentLoading = false; this.payment = record; });
+      if (local) storage.get("settings", keyFor(kind, request.id, "payment")).then(showPayment, failed);
+      else this.stop = onSnapshot(this.ref(kind, request.id, "payment"), snap => showPayment(snap.data()), failed);
     }
     if (!session.admin && ready(kind, request.status)) {
       this.loadCode(kind, request.id, session.uid, local, state.online).then(update(code => { this.code = code; }), failed);
@@ -115,60 +121,51 @@ export class PickupDesk {
     return code;
   }
 
-  async verify(kind, request, input, demoFinish) {
-    if (!this.session?.admin || !request || !ready(kind, request.status)) throw new Error("Open the latest pickup details and try again.");
+  async verify(kind, request, input, refreshDemo) {
+    if (!this.session?.admin || this.session.manageShops || !request || !ready(kind, request.status)) {
+      throw new Error("Open the latest pickup details and try again.");
+    }
     const code = normalizePickupCode(input);
     if (!validPickupCode(code)) throw new Error("Enter the eight-character code shown on the customer's request.");
-    if (this.local) {
-      if ((await storage.get("settings", keyFor(kind, request.id, "secret")))?.code !== code) {
-        throw new Error("The pickup code did not match.");
+    const { id } = request;
+    const staffId = this.session.uid;
+    const check = current => {
+      if (!ready(kind, current?.status) || (kind !== "orders" && current.version !== request.version)) {
+        throw new Error("This request changed. Open the latest pickup details.");
       }
-      return demoFinish();
+      const amount = amountAtPickup(kind, current);
+      if (!validPaidAmount(amount)) throw new Error("This request has no valid total to record at pickup.");
+      return amount;
+    };
+    if (this.local) {
+      await storage.transact(["orders", "settings"], async tx => {
+        const settings = tx.objectStore("settings");
+        const rows = tx.objectStore(kind === "orders" ? "orders" : "settings");
+        const secret = await storage.request(settings.get(keyFor(kind, id, "secret")));
+        if (secret?.code !== code) throw new Error("The pickup code did not match.");
+        const current = await storage.request(rows.get(id));
+        const amount = check(current), now = Date.now();
+        await storage.request(settings.add({ id: keyFor(kind, id, "payment"), amount, paidAt: now, staffId }));
+        await storage.request(rows.put({ ...current, ...completed(kind, current, now, now) }));
+      });
+      await refreshDemo();
+      return;
     }
     const db = this.backend.db;
-    const target = doc(db, ...shopPath(this.shopId, kind, request.id));
-    const proof = this.ref(kind, request.id, "proof");
-    const staffId = this.session.uid;
+    const target = doc(db, ...shopPath(this.shopId, kind, id));
+    const proof = this.ref(kind, id, "proof");
+    const payment = this.ref(kind, id, "payment");
     try {
       await runTransaction(db, async tx => {
         const current = (await tx.get(target)).data();
-        if (!ready(kind, current?.status) || kind !== "orders" && current.version !== request.version) {
-          throw new Error("This request changed. Open the latest pickup details.");
-        }
+        const amount = check(current);
         tx.set(proof, { code, verifiedAt: serverTimestamp(), staffId });
-        const now = Date.now();
-        tx.update(target, kind === "orders" ? { status: "Completed", note: "", updatedAt: now, completedAt: now }
-          : { status: "Completed", updatedAt: serverTimestamp(), version: current.version + 1 });
+        tx.set(payment, { amount, paidAt: serverTimestamp(), staffId });
+        tx.update(target, completed(kind, current, Date.now(), serverTimestamp()));
       });
     } catch (err) {
       if (err.code === "permission-denied") throw new Error("Pickup could not be verified. Ask the customer for the current code and confirm the request is still ready.");
       throw err;
-    }
-  }
-
-  async recordPayment(amount) {
-    if (!this.session?.admin || this.request?.status !== "Completed" || !validPaidAmount(amount)) {
-      throw new Error("Enter the amount received in whole pesos for a collected request.");
-    }
-    const { kind, request, local, session } = this;
-    let fields = { amount, paidAt: local ? Date.now() : serverTimestamp(), staffId: session.uid };
-    if (local) {
-      const key = keyFor(kind, request.id, "payment");
-      await storage.transact(["settings"], async tx => {
-        const store = tx.objectStore("settings");
-        const previous = await storage.request(store.get(key));
-        if (previous && previous.amount !== amount) throw new Error("Payment is already recorded.");
-        if (previous) fields = previous;
-        else await storage.request(store.put({ id: key, ...fields }));
-      });
-      if (this.request?.id === request.id && this.kind === kind) this.payment = fields;
-    } else {
-      const ref = this.ref(kind, request.id, "payment");
-      await runTransaction(this.backend.db, async tx => {
-        const previous = (await tx.get(ref)).data();
-        if (previous && previous.amount !== amount) throw new Error("Payment is already recorded.");
-        if (!previous) tx.set(ref, fields);
-      });
     }
   }
 }
@@ -189,6 +186,5 @@ export function pickupCard(desk, state) {
   const time = payment?.paidAt?.toMillis?.() ?? payment?.paidAt;
   return `<section class="card stack pickup-detail-card"><h2>Counter payment</h2>
     ${payment ? `<p class="badge">Paid at pickup</p><p>${pesos(payment.amount)}${time ? " · " + e(date.format(time)) : ""}</p>`
-      : `<p>${e(desk.error || "Payment has no recorded amount yet.")}</p>
-      ${state.session.admin ? '<button class="button outline" data-action="pickup-payment">Record payment</button>' : ""}`}</section>`;
+      : `<p role="status">${e(desk.error || (desk.paymentLoading ? "Checking payment…" : "No payment record for this pickup."))}</p>`}</section>`;
 }

@@ -41,7 +41,7 @@ fun Dashboard(
     var filter by rememberSaveable { mutableStateOf("All") }
     var search by rememberSaveable { mutableStateOf("") }
     val source =
-        if (session.admin) sortedQueue(state.orders)
+        if (session.admin) sortedQueue(state.orders.filter { it.status.active })
         else state.orders.sortedByDescending { it.createdAt }
     val filtered =
         source.filter { o ->
@@ -217,7 +217,7 @@ fun Dashboard(
         }
         if (!overview || session.admin)
             onHistory?.let { open ->
-                item { PressOutlinedButton(onClick = open) { Text("Find older orders") } }
+                item { PressOutlinedButton(onClick = open) { Text(if (session.admin) "History" else "Find older orders") } }
             }
         item { inbox() }
         onServices?.let { open ->
@@ -300,7 +300,7 @@ fun Dashboard(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                (if (session.admin) listOf("All", "Pending", "Active", "Ready", "History")
+                (if (session.admin) listOf("All", "Pending", "Active", "Ready")
                     else listOf("All", "Active", "Ready", "History"))
                     .forEach { value ->
                         PressFilterChip(
@@ -314,9 +314,10 @@ fun Dashboard(
         if (filtered.isEmpty())
             item {
                 EmptyPanel(
-                    if (state.orders.isEmpty()) "Your queue starts here."
+                    if (source.isEmpty()) "Your queue starts here."
                     else "No matching requests",
-                    if (state.orders.isEmpty())
+                    if (session.admin && source.isEmpty()) "New requests will appear here."
+                    else if (source.isEmpty())
                         "Submit your first PDF and its progress will appear here."
                     else "Try another search or choose a different filter.",
                 )

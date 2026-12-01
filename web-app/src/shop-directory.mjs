@@ -1,8 +1,9 @@
 import { offeredServices } from "./service-catalog.mjs";
+import { serviceCatalogSettings } from "./service-catalog-settings.mjs";
 import { defaultShop, errorMessage, escapeHtml as e, validateShop } from "./model.mjs";
 import { googleMapsUrl, SHOP_PHOTO_MB, shopMediaForm, shopPhotoUrl } from "./shop-media.mjs";
 import { icon } from "./ui.mjs";
-import { shopCard } from "./shop-card.mjs";
+import { shopArtwork, shopCard } from "./shop-card.mjs";
 import { canManageStaff, staffManagementView } from "./staff-management.mjs";
 
 const fields = [
@@ -57,7 +58,10 @@ export class ShopDirectory {
   }
 
   startEditing(shop) {
-    this.editor = { ...shop, mapUrl: shop.media?.mapUrl || "" };
+    this.editor = { ...shop, mapUrl: shop.media?.mapUrl || "",
+      serviceCatalog: shop.serviceCatalog === undefined ? undefined : { ...shop.serviceCatalog },
+      customServices: shop.customServices === undefined ? undefined : structuredClone(shop.customServices) };
+    this.catalogEdited = false;
   }
 
   readField(target) {
@@ -99,11 +103,15 @@ export class ShopDirectory {
     await this.load();
   }
 
-  async save() {
+  async save(catalogAvailable) {
     const editor = this.editor;
     const { uid, backend } = this;
     if (!editor) return;
     const fields = profileFields(editor);
+    if (catalogAvailable && this.catalogEdited) {
+      fields.serviceCatalog = editor.serviceCatalog;
+      fields.customServices = editor.customServices;
+    }
     const form = shopMediaForm(editor.mapUrl || "", editor.photo);
     await backend.editShop(editor.id, fields, editor.version);
     if (editor.photo || (editor.media?.mapUrl || "") !== (form.get("mapUrl") || "")) {
@@ -147,10 +155,9 @@ function selectShopAction(state, shop, disabled) {
 
 function shopTile(state, shop, disabled, selection = selectShopAction(state, shop, disabled)) {
   const canEdit = state.session.admin && (state.session.manageShops || shop.id === state.shopId);
-  const photo = shopPhotoUrl(shop.id, shop.media);
   const mapUrl = googleMapsUrl(shop.media?.mapUrl);
   return `<article class="card shop-list-item">
-    ${photo ? `<img class="shop-list-photo" src="${e(photo)}" alt="" loading="lazy" width="480" height="270">` : ""}
+    ${shopArtwork(shop, shop.id, shop.media, true)}
     <div class="shop-list-details">
       <h3>${e(shop.name)}</h3>
       <p class="small">${e(shop.address)}</p>
@@ -213,7 +220,7 @@ export function homeShopList(state, directory, inbox) {
   </section>`;
 }
 
-function shopForm(model, disabled, edit = false) {
+function shopForm(model, disabled, edit = false, catalogAvailable = false) {
   const prefix = edit ? "edit-shop" : "add-shop";
   const name = edit ? "Edit shop details" : "Add a printing shop";
   const photo = edit && shopPhotoUrl(model.id, model.media);
@@ -229,11 +236,12 @@ function shopForm(model, disabled, edit = false) {
       <small>In Google Maps, open the shop and tap Share → Copy link.</small></label>
     <div class="stack">
       <p><strong>Shop photo</strong></p>
-      ${photo ? `<img class="shop-list-photo" src="${e(photo)}" alt="Current photo of ${e(model.name)}" width="480" height="270">` : ""}
+      ${photo ? shopArtwork(model, model.id, model.media, true) : ""}
       <input type="file" id="${prefix}-photo" accept="image/jpeg,image/png,.jpg,.jpeg,.png" data-shop-photo hidden ${disabled}>
       <button class="button outline" type="button" data-action="choose-shop-photo" data-input="${prefix}-photo" ${disabled}>${model.photo || photo ? "Replace photo" : "Choose photo"}</button>
       <small role="status">${model.photo ? e(model.photo.name) : `JPG or PNG · Up to ${SHOP_PHOTO_MB} MB`}</small>
     </div>
+    ${edit && catalogAvailable ? serviceCatalogSettings(model, disabled, "edit-") : ""}
     <div class="row wrap"><button class="button" type="submit" ${disabled}>${edit ? "Save shop details" : "Add shop"}</button>
       ${edit ? '<button class="button outline" type="button" data-action="cancel-shop-edit">Cancel</button>' : ""}</div>
   </form>`;
@@ -251,29 +259,9 @@ export function directoryView(state, directory, staff) {
     <div class="stack">
       ${directoryStatus(directory, disabled)}
       ${staff ? staffManagementView(state, staff, active) : ""}
-      ${directory.editor ? shopForm(directory.editor, disabled, true) : ""}
+      ${directory.editor ? shopForm(directory.editor, disabled, true, state.shopCatalogAvailable || state.mode === "demo") : ""}
       ${active.length ? `<div class="grid shop-list">${renderShops(active)}</div>` : ""}
       ${archived.length ? `<section class="stack"><h2>Past shops</h2><div class="grid shop-list">${renderShops(archived)}</div></section>` : ""}
       ${manager && !directory.editor ? shopForm(directory.form, disabled) : ""}
     </div>`;
-}
-
-export function queueShopPicker(state, directory) {
-  if (!state.session.manageShops || !state.shopsAvailable || state.route !== "orders") return "";
-  const shops = listedShops(state, directory);
-  const disabled = state.busy || !state.online ? "disabled" : "";
-  const options = shops.map(shop => {
-    const selected = shop.id === (state.shopId || "");
-    const available = state.adminQueueAvailable || !shop.id || selected || shop.id === state.session.assignedShop;
-    return `<option value="${e(shop.id || "nano")}" ${selected ? "selected" : ""} ${available ? "" : "disabled"}>
-      ${e(shop.name)}${shop.archived ? " (archived)" : ""}</option>`;
-  }).join("");
-  return `<section class="queue-shop-picker">
-    <label for="admin-queue-shop">Printing shop</label>
-    <select id="admin-queue-shop" ${disabled}>${options}</select>
-    ${directoryStatus(directory, disabled)}
-    ${state.session.queueReadOnly ? '<p class="small">View-only queue. Assigned staff can process these requests.</p>' : ""}
-    ${!state.adminQueueAvailable && shops.some(shop => shop.id && shop.id !== state.session.assignedShop)
-      ? '<p class="small">Publish the latest Firestore rules to open the remaining queues.</p>' : ""}
-  </section>`;
 }

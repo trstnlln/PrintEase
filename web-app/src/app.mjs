@@ -1,20 +1,25 @@
+import { canUseMessages } from "./order-activity.mjs";
 import { MAX_ATTACHMENTS, batchRangeMessage, batchRangesValid, hasPartialRanges, requestOutOfStock, validCopies, validFileOptions } from "./attachment.mjs";
 import { clockMinutes } from "./pickup-schedule.mjs";
-import { catalog, serviceNames } from "./service-catalog.mjs";
+import { customServiceIds } from "./service-catalog.mjs";
+import { readServiceCatalogField } from "./service-catalog-settings.mjs";
 import { RequestTransfer, requestTransferView } from "./request-transfer.mjs";
 import { desktopQueue, queueDocument, queueWorkspaceEnabled, QueuePreview } from "./queue-workspace.mjs";
 import { customPaper, requiresPaperQuote, paperLabel, printScaleLabel } from "./paper.mjs";
-import { addons, MAX_QUOTE } from "./review.mjs";
+import { addons, MAX_OTHER_ADDON, MAX_QUOTE } from "./review.mjs";
 import { firebaseConfig } from "./config.mjs";
 import { defaults, estimate, pesos, escapeHtml as e, errorMessage, validateOptions, MAX_BYTES, MAX_FILE_MB, defaultShop, validateShop, parsePageRanges, rangeText, pageLabel, collectionCode, terminal } from "./model.mjs";
-import { authView, dashboard, requestView, detailView, settingsView, icon, installSteps, ordersList, startupView } from "./view.mjs";
+import { requestView } from "./print-request-view.mjs";
+import { settingsView } from "./shop-settings-view.mjs";
+import { authView, dashboard, detailView, icon, installSteps, ordersList, startupView } from "./view.mjs";
 import { accountView, shell } from "./workspace-view.mjs";
 import { PickupDesk, pickupCard, validPickupCode } from "./pickup.mjs";
 import { OrderHistory, historyView } from "./history.mjs";
-import { ServiceDesk, serviceView, inboxView, adminPriorities, servicesAvailable } from "./service-desk.mjs";
+import { bindPullRefresh } from "./pull-refresh.mjs";
+import { ServiceDesk, serviceView, inboxView, messageInboxView, adminPriorities, servicesAvailable } from "./service-desk.mjs";
 import * as db from "./db.mjs";
 import { PreviewDialog } from "./preview-dialog.mjs";
-import { ShopDirectory, directoryView, homeShopList, listedShops, printRequestShops, printShopPicker, queueShopPicker } from "./shop-directory.mjs";
+import { ShopDirectory, directoryView, homeShopList, listedShops, printRequestShops, printShopPicker } from "./shop-directory.mjs";
 import { OrdersInbox } from "./orders-inbox.mjs";
 import { ordersPage, inboxOrdersList } from "./orders-page.mjs";
 import { canManageStaff, StaffManagement } from "./staff-management.mjs";
@@ -22,6 +27,9 @@ import { handoutName, handoutOptions, printedSides, slideLayouts, slidesPerSide 
 import {pushState,pushSupported,reconcilePushUser,enablePush,disablePush,pushRequest,pickupAlertMessage} from "./push.mjs";
 const FILE_PREPARATION_MS = 20_000;
 const DRAFT_SAVE_MS = 5_000;
+const requestRoutes = new Set(["orders", "detail", "history", "services", "service-new", "service-detail", "request", "print-shop", "order-messages", "messages"]);
+const restrictedMessageRoute = (route, session) => ["messages", "order-messages"].includes(route)
+  && (!canUseMessages(session) || route === "messages" && !session.admin);
 const freshDraft = () => ({ id: crypto.randomUUID(), pdf: null, file: null, options: defaults(), rawCopies: "1", rawRanges: "", rangeError: null });
 class PrintEase {
   constructor({ root = document.getElementById("app"), demo = false } = {}) {
@@ -29,7 +37,7 @@ class PrintEase {
     this.s = {
       mode: demo ? "demo" : readMode(),
       session: null, orders: [], settings: defaultShop(), submitted: null, queueStatus: null,
-      reviewAvailable: false, paperSizesAvailable: false, printToolsAvailable: false,
+      reviewAvailable: false, customAddonsAvailable: false, paperSizesAvailable: false, printToolsAvailable: false,
       settingsError: null, syncError: null, shopEdit: null,
       ready: false, cached: false, busy: false, online: navigator.onLine,
       route: "home", selected: "", filter: "All", search: "",
@@ -37,7 +45,8 @@ class PrintEase {
       draft: freshDraft(), requestError: null, draftWarning: null, fileReading: false,
       push: { supported: false, enabled: false, message: null }
     };
-    this.services = new ServiceDesk(() => this.render());
+    this.services = new ServiceDesk(() => this.render(), kind =>
+      this.toast(kind === "orders" ? "New customer message. Open Messages to reply." : "New customer update. Open Messages to view it."));
     this.pickup = new PickupDesk(() => this.render());
     this.history = new OrderHistory();
     this.directory = new ShopDirectory(() => this.render());
@@ -61,12 +70,15 @@ class PrintEase {
     };
     document.addEventListener("visibilitychange", this.deskVisibility);
     this.modal = null;
+    this.unbindPullRefresh = bindPullRefresh(root,
+      () => !!this.s.session && !this.s.busy && !this.modal,
+      () => this.refreshScreen());
     this.pdfPreview = new PreviewDialog(html => this.openModal(html, null, true),
       () => this.s.session?.admin);
     this.preparation = null;
     this.generation = 0;
     this.imageError = (event) => {
-      if (event.target?.matches?.("img.profile-photo")) event.target.remove();
+      if (event.target?.matches?.("img.profile-photo, img[data-shop-artwork]")) event.target.remove();
     };
     document.addEventListener("error", this.imageError, true);
     this.click = (e2) => this.onClick(e2);
@@ -104,7 +116,7 @@ class PrintEase {
     this.baseOrders = [];
     const generation = ++this.generation;
     this.closeModal();
-    this.s = { ...this.s, mode, session: null, orders: [], settings: defaultShop(), shopId: "", shopsAvailable: false, reviewAvailable: false, paperSizesAvailable: false, printToolsAvailable: false, submitted: null, queueStatus: null, settingsError: null, shopEdit: null, ready: false, syncError: null, route: "home", draft: freshDraft(), auth: { ...this.s.auth, password: "" } };
+    this.s = { ...this.s, mode, session: null, orders: [], settings: defaultShop(), shopId: "", shopsAvailable: false, reviewAvailable: false, customAddonsAvailable: false, paperSizesAvailable: false, printToolsAvailable: false, submitted: null, queueStatus: null, settingsError: null, shopEdit: null, ready: false, syncError: null, route: "home", draft: freshDraft(), auth: { ...this.s.auth, password: "" } };
     try {
       localStorage.setItem("pe_mode", mode);
     } catch {
@@ -117,8 +129,7 @@ class PrintEase {
       const newShop = (old?.shopId || "") !== (snapshot.session?.shopId || "");
       const newlyReady = !newAccount && !newShop && this.s.orders.some((o) => o.status !== "Ready for Pickup" && snapshot.orders.some((n) => n.id === o.id && n.status === "Ready for Pickup"));
       const newRole = old?.admin !== snapshot.session?.admin || old?.manageShops !== snapshot.session?.manageShops;
-      const newQueueAccess = old?.queueReadOnly !== snapshot.session?.queueReadOnly;
-      if (newAccount || newShop || newRole || newQueueAccess) this.history.reset();
+      if (newAccount || newShop || newRole) this.history.reset();
       if (newAccount || newRole) this.queueViews.clear();
       if (newAccount || newRole || newShop && (old?.admin || snapshot.session?.admin)) {
         this.staff.close();
@@ -138,7 +149,7 @@ class PrintEase {
             this.render();
           });
       }
-      if (newAccount || newShop || newRole || newQueueAccess) {
+      if (newAccount || newShop || newRole) {
         this.preparation?.abort();
         this.closeModal();
         this.s.draft = freshDraft();
@@ -176,8 +187,10 @@ class PrintEase {
   }
   routeFromHash() {
     const hash = location.hash.slice(1);
-    const [route, id] = hash.split("/");
-    this.s.route = ["home", "orders", "account", "print-shop", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "history", "shops"].includes(route) ? route : "home";
+    const [route, id, source] = hash.split("/");
+    if (route === "history" && ["home", "orders"].includes(this.s.route)) this.history.started = false;
+    if (route === "detail") this.s.detailBack = source === "history" && this.s.session?.admin ? "history" : "orders";
+    this.s.route = ["home", "orders", "account", "print-shop", "request", "detail", "settings", "services", "service-new", "service-detail", "order-messages", "messages", "history", "shops"].includes(route) ? route : "home";
     if (["detail", "service-detail", "order-messages"].includes(route)) {
       try {
         this.s.selected = decodeURIComponent(id || "");
@@ -189,7 +202,8 @@ class PrintEase {
     if (route === "shops" && !this.canOpenShops()) this.s.route = "home";
     if (!servicesAvailable(this.s) && ["services", "service-new", "service-detail"].includes(route)) this.s.route = "orders";
     if (this.s.session?.admin && ["request", "print-shop"].includes(this.s.route)) this.s.route = "orders";
-    if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(this.s.route)) this.s.route = "orders";
+    if (restrictedMessageRoute(route, this.s.session)) this.s.route = "orders";
+    if (this.s.session?.manageShops && requestRoutes.has(this.s.route)) this.s.route = "home";
     this.restoreQueueView();
   }
   canOpenShops() {
@@ -202,7 +216,9 @@ class PrintEase {
 
   page(collectionCard, shopList) {
     const s = this.s;
+    if (s.session.manageShops && requestRoutes.has(s.route)) return dashboard(s, "", shopList);
     if (s.route === "shops" && this.canOpenShops()) return directoryView(s, this.directory, this.staff);
+    if (s.route === "messages") return messageInboxView(s, this.services);
     if (["services", "service-new", "service-detail", "order-messages"].includes(s.route)) {
       return serviceView(s, this.services, collectionCard);
     }
@@ -214,17 +230,20 @@ class PrintEase {
     if (s.route === "settings" && s.session.admin) return settingsView(s);
     if (this.hasOrdersInbox()) return ordersPage(s, this.inbox, this.directory);
     const priorities = inboxView(s, this.services) + adminPriorities(s, this.services);
-    return dashboard(s, priorities, shopList, queueShopPicker(s, this.directory));
+    return dashboard(s, priorities, shopList);
   }
 
   go(route, id = "") {
     if (this.s.busy || (route === "shops" && !this.canOpenShops())) return;
-    if (this.s.session?.queueReadOnly && ["detail", "order-messages", "history"].includes(route)) return;
+    if (this.s.session?.manageShops && requestRoutes.has(route)) return;
+    if (restrictedMessageRoute(route, this.s.session)) return;
     if (!servicesAvailable(this.s) && ["services", "service-new", "service-detail"].includes(route)) return;
     if (route === "settings") {
       if (!this.s.session?.admin) return;
       this.s.shopEdit = structuredClone(this.s.settings);
     }
+    if (route === "history" && ["home", "orders"].includes(this.s.route)) this.history.started = false;
+    if (route === "detail") this.s.detailBack = "orders";
     this.s.route = route;
     if (id) this.s.selected = id;
     this.restoreQueueView();
@@ -254,6 +273,14 @@ class PrintEase {
       ? homeShopList(s, this.directory, this.inbox) : "";
     this.services.syncAccount(s, this.backend);
     this.services.sync(s, this.backend);
+    s.unreadThreads = this.services.unread;
+    if (s.session?.admin) s.unreadOrders = s.unreadThreads.length;
+    if (s.route === "history" && s.session?.admin && !s.session.manageShops &&
+        !this.history.started && !s.busy && (s.mode === "demo" || s.online)) {
+      queueMicrotask(() => {
+        if (this.s.route === "history" && !this.history.started) this.loadHistory();
+      });
+    }
     this.history.watch(s, this.backend, this.baseOrders, () => {
       this.s.orders = this.history.combined(this.baseOrders);
       this.render();
@@ -261,7 +288,7 @@ class PrintEase {
     this.pickup.sync(s, this.backend, this.services);
     s.securePickup = !!s.shopId || this.pickup.available || this.pickup.checking;
     const collectionCard = pickupCard(this.pickup, s);
-    const retentionKey = s.session?.admin && this.services.enhanced && s.online ? [s.session.uid, s.settings?.retentionDays].join("/") : "";
+    const retentionKey = s.session?.admin && !s.session.manageShops && this.services.enhanced && s.online ? [s.session.uid, s.settings?.retentionDays].join("/") : "";
     if (this.retentionKey !== retentionKey) {
       this.retentionKey = retentionKey;
       if (retentionKey) this.services.runRetention(s.settings);
@@ -330,6 +357,7 @@ class PrintEase {
     this.toastTimer = setTimeout(() => node.classList.remove("show"), 7500);
   }
   async openOrder(id, shopId = this.s.shopId || "") {
+    if (this.s.session?.manageShops) return;
     if (queueWorkspaceEnabled(this.s) && this.s.orders.some(order => order.id === id)) {
       this.s.queueSelection = id;
       this.s.queueFile = 0;
@@ -398,10 +426,7 @@ class PrintEase {
         if (this.canOpenShops() && !this.directory.loading) return this.directory.load();
         return;
       case "reload-orders":
-        if (this.hasOrdersInbox()) return this.action(async () => {
-          this.inbox.retry();
-          await this.directory.load();
-        });
+        if (this.hasOrdersInbox()) return this.refreshScreen();
         return;
       case "manage-staff": {
         if (this.s.route !== "shops" || !canManageStaff(this.s, node.dataset.id)) return;
@@ -455,6 +480,24 @@ class PrintEase {
       case "cancel-shop-edit":
         this.directory.editor = null;
         return this.render();
+      case "add-custom-service":
+      case "remove-custom-service": {
+        const edit = this.serviceCatalogDraft(node.form);
+        if (!edit) return;
+        const custom = edit.customServices ??= {};
+        if (action === "add-custom-service") {
+          const id = customServiceIds.find(slot => !Object.hasOwn(custom, slot));
+          if (!id) return;
+          custom[id] = { name: "", price: 0 };
+          this.render();
+          this.root.querySelector(`[data-catalog-setting="custom-name"][data-service-id="${id}"]`)?.focus();
+        } else if (customServiceIds.includes(node.dataset.id)) {
+          delete custom[node.dataset.id];
+          this.render();
+          this.root.querySelector('[data-action="add-custom-service"]')?.focus();
+        }
+        return;
+      }
       case "choose-shop-photo":
         document.getElementById(node.dataset.input)?.click();
         return;
@@ -597,7 +640,7 @@ class PrintEase {
         if (this.s.session && !this.s.session.admin && this.s.draft.pdf) return this.go("request");
         return;
       case "back":
-        return this.go("orders");
+        return this.go(this.s.detailBack === "history" ? "history" : "orders");
       case "order":
         return this.openOrder(node.dataset.id, node.dataset.shopId);
       case "queue-open-request": {
@@ -616,8 +659,6 @@ class PrintEase {
       case "queue-print":
         if (queueDocument(this.s)) return this.queuePreview.print();
         return;
-      case "review-price":
-        return this.root.querySelector("#request-price")?.focus();
       case "filter":
         this.s.filter = node.dataset.filter;
         this.saveQueueView();
@@ -729,16 +770,6 @@ class PrintEase {
       case "pickup-retry":
         this.pickup.detail = null;
         return this.render();
-      case "pickup-payment": {
-        const request = this.pickup.request;
-        if (!request || !this.s.session?.admin) return;
-        const amount = this.pickup.kind === "serviceRequests" ? request.quote : request.review?.quote ?? request.estimatedCost;
-        this.openModal(`<form id="pickup-payment-form" class="dialog-content stack"><h2>Record counter payment</h2>
-          <p>Enter the amount already received from the customer.</p><label>Amount received (₱)<input type="number" name="amount" min="1" max="200000000" value="${e(amount || "")}" required></label>
-          <div class="dialog-actions"><button type="button" class="button outline" data-action="close-modal">Go back</button><button class="button">Record payment</button></div></form>`);
-        this.modal.paymentKey = this.pickup.kind + "/" + request.id;
-        return;
-      }
       case "history-more":
         return this.loadHistory(true);
       case "messages-more":
@@ -756,10 +787,14 @@ class PrintEase {
         const id=node.dataset.id,code=document.getElementById('collection-code')?.value||'';
         const modern = this.modal?.pickupRequest;
         if (modern) return this.action(async () => {
-          await this.pickup.verify(modern.kind, modern.request, code, () =>
-            modern.kind === "orders" ? this.backend.transition(id, "Completed") : this.services.update("progress", modern.request.version));
+          await this.pickup.verify(modern.kind, modern.request, code, async () => {
+            if (modern.kind === "orders") {
+              await this.backend.refresh();
+              this.backend.channel?.postMessage("update");
+            } else await this.services.reloadDemo();
+          });
           this.closeModal();
-          this.toast("Collection verified. The request is complete.");
+          this.toast("Collection verified. Payment recorded at pickup.");
         });
         if(code.replace(/[^A-Za-z0-9]/g,'').toUpperCase()!==collectionCode(id))return;
         this.closeModal();return this.action(async()=>{await this.backend.transition(id,'Completed');this.toast('Collection verified. The request is complete.');});
@@ -826,13 +861,6 @@ class PrintEase {
       this.s.queueFile = index;
       this.saveQueueView();
       return this.render();
-    }
-    if (id === "admin-queue-shop" && event.type === "change") {
-      if (this.s.route !== "orders" || !this.s.session?.manageShops) return;
-      const shop = listedShops(this.s, this.directory).find(row => (row.id || "nano") === target.value);
-      if (shop) return this.action(() => this.backend.selectAdminQueue(shop.id))
-        .finally(() => this.root.querySelector("#admin-queue-shop")?.focus());
-      return;
     }
     if (["history-id","history-from","history-until"].includes(id)) {
       this.history.filters[id.slice(8)] = target.value;
@@ -913,23 +941,9 @@ class PrintEase {
       if (confirm) confirm.disabled = !target.value.trim();
       return;
     }
-    if (this.s.route === "settings" && target.dataset.catalogSetting) {
-      if (this.s.mode !== "demo" && !this.s.shopCatalogAvailable) return;
-      const edit = this.s.shopEdit ??= structuredClone(this.s.settings);
-      const id = target.dataset.serviceId;
-      if (target.dataset.catalogSetting === "enabled") {
-        if (target.checked) edit.serviceCatalog = Object.fromEntries(catalog.map(([id]) => [id, 0]));
-        else delete edit.serviceCatalog;
-      } else if (edit.serviceCatalog && serviceNames.has(id)) {
-        if (target.dataset.catalogSetting === "offer") {
-          if (target.checked) edit.serviceCatalog[id] ??= 0;
-          else delete edit.serviceCatalog[id];
-        } else if (Object.hasOwn(edit.serviceCatalog, id)) {
-          edit.serviceCatalog[id] = target.value === "" ? 0 : Number(target.value);
-          return;
-        }
-      }
-      this.render();
+    if (target.dataset.catalogSetting) {
+      const edit = this.serviceCatalogDraft(target.form);
+      if (edit && readServiceCatalogField(target, edit)) this.render();
       return;
     }
     if (this.s.route === "settings" && target.dataset.stock) {
@@ -1006,6 +1020,8 @@ class PrintEase {
         this.render();
       } else if (field === "actualSize") item.options.actualSize = target.value === "actual";
       else if (field === "duplex") item.options.duplex = target.checked;
+    } else if (target.id === "addon-other" && !d.revision) {
+      d.otherAddon = target.value.slice(0, MAX_OTHER_ADDON);
     } else if (target.dataset.addon && !d.revision) {
       const chosen = new Set(d.addons || []);
       if (target.checked) chosen.add(target.dataset.addon);
@@ -1015,24 +1031,76 @@ class PrintEase {
     this.updateEstimate();
     this.saveDraft().catch(error => this.toast(errorMessage(error)));
   }
+  serviceCatalogDraft(form) {
+    if (!this.s.session?.admin || (this.s.mode !== "demo" && !this.s.shopCatalogAvailable)) return null;
+    if (this.s.route === "settings" && form?.id === "shop-form") {
+      return this.s.shopEdit ??= structuredClone(this.s.settings);
+    }
+    if (this.s.route === "shops" && form?.id === "edit-shop-form" && this.directory.editor) {
+      this.directory.catalogEdited = true;
+      return this.directory.editor;
+    }
+    return null;
+  }
+
   async updateService(action, version, input) {
     const { id, request, enhanced, local, shopId } = this.services;
     const alert = action === "quote" || (action === "progress" && request?.status === "In progress");
     await this.services.update(action, version, input);
+    if (action === "quote") this.toast("Quote sent. Waiting for customer approval.");
     if (alert && enhanced && !local && !shopId) {
       pushRequest(this.backend.auth?.currentUser, "service/" + encodeURIComponent(id) + "/" + (version + 1)).catch(() => {});
     }
   }
 
-  loadHistory(append = false) {
+  refreshScreen() {
+    if (!this.s.session || this.s.busy) return;
+    if (this.s.mode !== "demo" && !this.s.online) return this.toast("You’re offline. Reconnect to refresh.");
+    const { route, session } = this.s;
+    this.s.refreshing = true;
     return this.action(async () => {
-      await this.history.search(this.s, this.backend, append);
-      this.s.orders = this.history.combined(this.baseOrders);
+      try {
+        await this.backend.refresh();
+        if (this.s.session?.uid !== session.uid || this.s.route !== route) return;
+        if (this.hasOrdersInbox()) {
+          this.inbox.retry();
+          if (!this.directory.loading) await this.directory.load();
+          await this.inbox.refresh();
+        } else if (route === "history") {
+          await this.searchHistory();
+        } else if (["home", "shops", "print-shop", "account"].includes(route) && this.s.shopsAvailable &&
+            !this.directory.loading) {
+          await this.directory.load();
+        }
+      } finally {
+        this.s.refreshing = false;
+      }
     });
   }
 
+  loadHistory(append = false) {
+    if (this.s.route !== "history" || this.s.busy || !this.s.session || this.s.session.manageShops ||
+        this.s.mode !== "demo" && !this.s.online) return;
+    if (append && this.history.cursor === null) return;
+    return this.action(() => this.searchHistory(append));
+  }
+
+  async searchHistory(append = false) {
+    this.history.started = true;
+    this.history.error = null;
+    const generation = this.history.saved;
+    try {
+      await this.history.search(this.s, this.backend, append);
+      this.s.orders = this.history.combined(this.baseOrders);
+    } catch (error) {
+      if (this.history.saved === generation) this.history.error = errorMessage(error);
+    }
+  }
+
   openPickup(kind, request) {
-    this.openModal(`<div class="dialog-content stack"><h2>Verify collection</h2><p>Ask the customer for the eight-character pickup code shown on their request.</p>
+    const amount = kind === "orders" ? request.review?.quote ?? request.estimatedCost : request.quote;
+    if (!Number.isSafeInteger(amount) || amount < 1) return this.toast("This request has no valid total to record at pickup.");
+    this.openModal(`<div class="dialog-content stack"><h2>Verify collection</h2><p>Ask for the pickup code after receiving ${pesos(amount)}. Confirming collection records the payment.</p>
       <label>Pickup code<input id="collection-code" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
       <div class="dialog-actions"><button class="button outline" data-action="close-modal">Go back</button><button class="button" data-action="collect-confirm" data-id="${e(request.id)}" disabled>Confirm collection</button></div></div>`);
     this.modal.pickupRequest = { kind, request };
@@ -1083,23 +1151,13 @@ class PrintEase {
       }
       return this.action(async () => {
         if (adding) await this.directory.add();
-        else await this.directory.save();
+        else await this.directory.save(this.s.shopCatalogAvailable || this.s.mode === "demo");
         this.toast(adding ? "Printing shop added." : "Shop details saved.");
       });
     }
     if (serviceForm.id === "history-search") {
       event.preventDefault();
       return this.loadHistory();
-    }
-    if (serviceForm.id === "pickup-payment-form") {
-      event.preventDefault();
-      const amount = serviceForm.elements.namedItem("amount").valueAsNumber;
-      if (this.modal?.paymentKey !== this.pickup.kind + "/" + this.pickup.request?.id) return;
-      return this.action(async () => {
-        await this.pickup.recordPayment(amount);
-        this.closeModal();
-        this.toast("Counter payment recorded.");
-      });
     }
     if (["service-request-form", "service-message-form", "service-quote-form"].includes(serviceForm.id)) {
       event.preventDefault();
@@ -1237,11 +1295,11 @@ class PrintEase {
       saving = this.saveDraft();
     } else if (remaining.length) {
       const [next, ...extras] = remaining;
-      this.s.draft = { ...freshDraft(), id: draft.id, revision: draft.revision, addons: draft.addons,
+      this.s.draft = { ...freshDraft(), id: draft.id, revision: draft.revision, addons: draft.addons, otherAddon: draft.otherAddon,
         ...next, attachments: extras };
       saving = this.saveDraft(true);
     } else {
-      saving = this.clearDraft({ ...freshDraft(), revision: draft.revision, addons: draft.addons });
+      saving = this.clearDraft({ ...freshDraft(), revision: draft.revision, addons: draft.addons, otherAddon: draft.otherAddon });
     }
     this.render();
     const nextButton = document.getElementById(`remove-print-file-${Math.min(index, attachments.length - 1)}`);
@@ -1353,8 +1411,9 @@ class PrintEase {
     set("summary-sides", o.duplex ? "Double-sided" : "Single-sided");
     set("summary-paper", paperLabel(o.paper));
     set("summary-scale", slidesPerSide(o) > 1 ? `${slidesPerSide(o)} slides per side` : printScaleLabel(o));
-    const quoteOnly = requiresPaperQuote(o.paper) || !!d.attachments?.length;
+    const quoteOnly = requiresPaperQuote(o.paper) || !!d.attachments?.length || !!d.otherAddon?.trim();
     set("summary-price-label", quoteOnly ? "Pricing" : "Estimated total");
+    set("mobile-price-label", quoteOnly ? "Pricing" : "Estimated total");
     set("summary-total", d.pdf && valid && !requestOutOfStock(d, this.s.settings) ? (quoteOnly ? "Shop quote" : pesos(cost.total)) : "\u2014");
     set("mobile-total", d.pdf && valid && !requestOutOfStock(d, this.s.settings) ? (quoteOnly ? "Shop quote" : pesos(cost.total)) : "\u2014");
     set("summary-formula", quoteOnly ? "The shop checks your files and sends one price for approval." : d.pdf && valid ? `${printedSides(o)} printed sides \xD7 ${o.copies} copies \xD7 ${pesos(cost.rate)} per printed side. ${cost.sheets} sheets \xB7 Payment at pickup` : "Choose a document to calculate your estimate.");
@@ -1394,7 +1453,7 @@ class PrintEase {
     if ((!this.s.settings.acceptingOrders && !d.revision) || this.s.settingsError) return this.toast(this.s.settingsError || "The shop has paused new requests. Your draft is saved.");
     const quotedVersion = this.s.settings.version;
     const cost = estimate(handoutOptions(d.options), this.s.settings.rates);
-    const displayTotal = requiresPaperQuote(d.options.paper) || d.attachments?.length ? "Shop quote" : pesos(cost.total);
+    const displayTotal = requiresPaperQuote(d.options.paper) || d.attachments?.length || d.otherAddon?.trim() ? "Shop quote" : pesos(cost.total);
     const files = [d, ...(d.attachments ?? [])];
     const summary = `<div class="review-sheet review-request-files">
       ${files.map(({pdf, options}, index) => `<section>
@@ -1415,7 +1474,8 @@ class PrintEase {
         this.s.settings.ratesConfirmed ? "Pay at pickup." : "Sample estimate. The shop confirms the final price."} The shop reviews your request before assigning a queue number.</p>
     </div>`;
     const selectedAddons = addons.filter(addon => d.addons?.includes(addon.id)).map(addon => addon.label);
-    const addonSummary = selectedAddons.length ? `<p><b>Requested add-ons:</b> ${e(selectedAddons.join(", "))}. The shop includes these in the final quote.</p>` : "";
+    if (d.otherAddon?.trim()) selectedAddons.push(d.otherAddon.trim());
+    const addonSummary = selectedAddons.length ? `<p><b>Requested add-ons:</b> ${e(selectedAddons.join(", "))}</p>` : "";
     this.confirm(d.revision ? "Send the corrected request?" : "Ready to send?", "", d.revision ? "Send correction" : "Submit request", async () => {
       if (quotedVersion !== this.s.settings.version) throw new Error("Shop details or rates changed. Review your updated total.");
       await this.saveDraft();
@@ -1442,7 +1502,7 @@ class PrintEase {
         if (d.revision) {
           await this.backend.reviewOrder(d.revision.id, "revise", d.revision.version, { draft: request, onProgress: progress });
         } else {
-          await this.backend.submit({ ...request, addons: this.s.reviewAvailable ? d.addons ?? [] : d.addons }, progress);
+          await this.backend.submit({ ...request, addons: this.s.reviewAvailable ? d.addons ?? [] : d.addons, otherAddon: d.otherAddon }, progress);
         }
       } catch (error) {
         transfer.fail();
@@ -1465,7 +1525,7 @@ class PrintEase {
     this.openModal(`<form id="review-form" class="dialog-content stack">
       <h2>${quote ? "Set the final price" : "Request a correction"}</h2>
       <p class="small">${quote ? "Include any confirmed add-ons. The customer must approve before you can accept the request." : "Tell the customer what needs to change. They can update this same request."}</p>
-      ${quote ? `<label>Final price (₱)<input name="quote" type="number" inputmode="numeric" min="1" max="${MAX_QUOTE}" required value="${order.review?.quote ?? ((requiresPaperQuote(order.options.paper) || order.attachments?.length) ? "" : estimate(order.options, order.pricing).total)}"></label>` : ""}
+      ${quote ? `<label>Final price (₱)<input name="quote" type="number" inputmode="numeric" min="1" max="${MAX_QUOTE}" required value="${order.review?.quote ?? ((requiresPaperQuote(order.options.paper) || order.attachments?.length || order.review?.otherAddon) ? "" : estimate(order.options, order.pricing).total)}"></label>` : ""}
       <label>${quote ? "Note for the customer (optional)" : "What needs to change?"}<textarea name="note" maxlength="500" rows="3" ${quote ? "" : "required"}></textarea></label>
       <p class="danger-text" role="alert"></p>
       <div class="dialog-actions"><button type="button" class="button outline" data-action="close-modal">Back</button><button class="button" type="submit">${quote ? "Send price" : "Request correction"}</button></div>
@@ -1542,7 +1602,7 @@ class PrintEase {
       options.color = color;
       for (const attachment of attachments) attachment.options.color = color;
     }
-    const draft={id:correcting ? order.id : crypto.randomUUID(),revision,addons:order.review?.addons,attachments,pdf,file,options,rawCopies:String(options.copies),rawRanges:rangeText(options.pageRanges),rangeError:null};
+    const draft={id:correcting ? order.id : crypto.randomUUID(),revision,addons:order.review?.addons,otherAddon:order.review?.otherAddon,attachments,pdf,file,options,rawCopies:String(options.copies),rawRanges:rangeText(options.pageRanges),rangeError:null};
     this.s.draft=draft;this.s.draftWarning=null;this.s.requestError=null;
     const {file:blob,...value}=draft;
     try{await db.transact(['settings','files'],tx=>{tx.objectStore('settings').put({id:key,value});tx.objectStore('files').put({id:key,blob});});}
@@ -1590,6 +1650,7 @@ class PrintEase {
     }
   }
   close() {
+    this.unbindPullRefresh();
     this.queueMedia?.removeEventListener?.("change", this.queueResize);
     this.queuePreview.close();
     this.inbox.close();

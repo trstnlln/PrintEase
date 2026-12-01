@@ -107,11 +107,12 @@ service cloud.firestore {
         || (old == 'Ready for Pickup' && next == 'Completed');
     }
     function validReview(review) {
-      return review is map && review.keys().hasOnly(['stage','version','addons','note','quote'])
+      return review is map && review.keys().hasOnly(['stage','version','addons','otherAddon','note','quote'])
         && review.version is int && review.version >= 0
         && review.addons is list && review.addons.size() <= 2
         && review.addons.hasOnly(['bookbinding','lamination'])
         && review.addons.size() == review.addons.toSet().size()
+        && review.get('otherAddon','') is string && review.get('otherAddon','').size() <= 300
         && review.note is string && review.note.size() <= 500;
     }
     function canReview(old, next) {
@@ -119,6 +120,7 @@ service cloud.firestore {
         && next.get('review',null) != null && validReview(next.review)
         && next.review.version == old.get('review',{}).get('version',-1) + 1
         && next.review.addons == old.get('review',{}).get('addons',[])
+        && next.review.get('otherAddon','') == old.get('review',{}).get('otherAddon','')
         && validUpdated(next);
     }
     function staffReview(old, next) {
@@ -150,9 +152,9 @@ service cloud.firestore {
     // A permitted read of this fixed path lets clients detect the published rule version.
     match /capabilities/{capability} {
       allow get: if signedIn() && capability in [
-        'print-review-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2',
+        'print-review-v1','print-custom-addon-v1','paper-sizes-v1','print-tools-v1','service-requests-v1','service-desk-v2',
         'pickup-v1','multi-shop-v1','shop-admin-v2','nano-staff-v1','staff-management-v1','shop-alerts-v1',
-        'admin-queue-v1','staff-delegation-v1','scoped-services-v1','shop-catalog-v1'
+        'staff-delegation-v1','scoped-services-v1','shop-catalog-v1'
       ];
     }
     function validOrder(d,orderId) {
@@ -227,20 +229,22 @@ service cloud.firestore {
       let assignment = /databases/$(database)/documents/shopStaff/$(request.auth.uid);
       return signedIn() && exists(assignment) && get(assignment).data.shopId == shopId;
     }
+    function requestAccess() { return signedIn() && !admin(); }
     function shopStaff(shopId) {
-      return shopId != 'nano' && assignedToShop(shopId);
+      return shopId != 'nano' && assignedToShop(shopId) && !admin();
     }
     function nanoOperator() {
-      return admin() || (assignedToShop('nano') && exists(/databases/$(database)/documents/shops/nano));
+      return assignedToShop('nano') && exists(/databases/$(database)/documents/shops/nano) && !admin();
     }
     function counterPath(shopId, day) {
       return /databases/$(database)/documents/shops/$(shopId)/counters/$(day);
     }
-    function verifiedOrderPickup(orderId, shopId) {
-      return getAfter(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId)/pickup/proof).data.verifiedAt == request.time;
+    function verifiedScopedPickup(kind, id, shopId) {
+      return getAfter(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)/pickup/proof).data.verifiedAt == request.time
+        && getAfter(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)/pickup/payment).data.paidAt == request.time;
     }
     function ownerCancels() {
-      return signedIn() && resource.data.ownerId == request.auth.uid
+      return requestAccess() && resource.data.ownerId == request.auth.uid
         && resource.data.status == 'Pending' && request.resource.data.status == 'Cancelled'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','note','updatedAt'])
         && validUpdated(request.resource.data)
@@ -254,7 +258,7 @@ service cloud.firestore {
           ? (!request.resource.data.keys().hasAny(['completedAt']) || recent(request.resource.data.completedAt))
           : request.resource.data.get('completedAt',null) == resource.data.get('completedAt',null))
         && validTransition(resource.data.status, request.resource.data.status)
-        && (request.resource.data.status != 'Completed' || verifiedOrderPickup(orderId, shopId))
+        && (request.resource.data.status != 'Completed' || verifiedScopedPickup('orders',orderId,shopId))
         && (request.resource.data.status != 'Ready for Pickup'
           || !resource.data.keys().hasAny(['printedFiles'])
           || resource.data.printedFiles.size() == resource.data.get('attachments',[]).size() + 1)
@@ -278,7 +282,7 @@ service cloud.firestore {
         && validUpdated(request.resource.data) && shopStaff(shopId);
     }
     function participantReviews(orderId, shopId) {
-      return signedIn() && request.resource.data.diff(resource.data).affectedKeys().hasAny(['review'])
+      return requestAccess() && request.resource.data.diff(resource.data).affectedKeys().hasAny(['review'])
         && canReview(resource.data,request.resource.data)
         && (request.auth.uid == resource.data.ownerId && scopedStudentReview(resource.data,request.resource.data,orderId,shopId)
           || shopStaff(shopId) && staffReview(resource.data,request.resource.data));
@@ -298,15 +302,23 @@ service cloud.firestore {
         let counter = getAfter(/databases/$(database)/documents/counters/$(queueDay)).data;
         return counter.last == queue && counter.orderId == orderId;
       }
-      allow get: if signedIn() && (!exists(/databases/$(database)/documents/orders/$(orderId)) || nanoOperator() || resource.data.ownerId == request.auth.uid);
-      allow list: if nanoOperator() || (signedIn() && resource.data.ownerId == request.auth.uid);
+      allow get: if requestAccess() && (!exists(/databases/$(database)/documents/orders/$(orderId)) || nanoOperator() || resource.data.ownerId == request.auth.uid);
+      allow list: if participant(resource.data.ownerId);
       allow create: if signedIn() && !admin() && validOrder(request.resource.data,orderId);
-      allow update: if signedIn() && resource.data.ownerId == request.auth.uid
+      function updatesOrderReview() {
+        return canReview(resource.data,request.resource.data)
+        && (request.auth.uid == resource.data.ownerId && studentReview(resource.data,request.resource.data,orderId)
+          || nanoOperator() && staffReview(resource.data,request.resource.data));
+      }
+      function cancelsOrder() {
+        return resource.data.ownerId == request.auth.uid
         && resource.data.status == 'Pending' && request.resource.data.status == 'Cancelled'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','note','updatedAt'])
         && validUpdated(request.resource.data)
         && request.resource.data.note == '';
-      allow update: if request.resource.data.status != resource.data.status && nanoOperator()
+      }
+      function changesStatus() {
+        return request.resource.data.status != resource.data.status && nanoOperator()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','queue','queueDay','note','updatedAt','completedAt'])
         && validUpdated(request.resource.data)
         && (request.resource.data.status == 'Completed'
@@ -328,22 +340,24 @@ service cloud.firestore {
           || (request.resource.data.status != 'Accepted'
             && request.resource.data.queue == resource.data.queue
             && request.resource.data.queueDay == resource.data.queueDay));
-      allow update: if resource.data.status == 'Printing'
+      }
+      function checksPrintedFiles() {
+        return resource.data.status == 'Printing'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['printedFiles','updatedAt'])
         && validPrintedFiles(request.resource.data.printedFiles, resource.data.get('attachments',[]).size())
         && validUpdated(request.resource.data) && nanoOperator();
-      allow update: if signedIn() && request.resource.data.diff(resource.data).affectedKeys().hasAny(['review'])
-        && canReview(resource.data,request.resource.data)
-        && (request.auth.uid == resource.data.ownerId && studentReview(resource.data,request.resource.data,orderId)
-          || nanoOperator() && staffReview(resource.data,request.resource.data));
-      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expectedReadyAt','updatedAt'])
+      }
+      function setsPickupEstimate() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expectedReadyAt','updatedAt'])
         && resource.data.status in ['Pending','Accepted','Printing'] && nanoOperator()
         && validUpdated(request.resource.data)
         && (request.resource.data.get('expectedReadyAt',null) == null
           || (request.resource.data.expectedReadyAt is int
             && request.resource.data.expectedReadyAt >= request.time.toMillis() - 60000
             && request.resource.data.expectedReadyAt <= request.time.toMillis() + 604800000));
-      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['documentDeletedAt'])
+      }
+      function removesOrderFile() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['documentDeletedAt'])
         && resource.data.status in ['Completed','Cancelled'] && nanoOperator()
         && resource.data.get('documentDeletedAt',null) == null
         && resource.data.documentStore == 'hosted'
@@ -353,20 +367,40 @@ service cloud.firestore {
         && orderClosedAt(resource.data) <= request.time.toMillis() -
           get(/databases/$(database)/documents/shopSettings/current).data.retentionDays * 86400000
         && recent(request.resource.data.documentDeletedAt);
+      }
+      allow update: if requestAccess()
+        && (request.resource.data.diff(resource.data).affectedKeys().hasAny(['review'])
+          ? updatesOrderReview()
+          : cancelsOrder() || changesStatus() || checksPrintedFiles() || setsPickupEstimate() || removesOrderFile());
       allow delete: if false;
     }
     function orderClosedAt(d) {
       return d.status == 'Cancelled' ? d.get('updatedAt',null) : d.get('completedAt',null);
     }
     function participant(ownerId) {
-      return signedIn() && (ownerId == request.auth.uid || nanoOperator());
+      return requestAccess() && (ownerId == request.auth.uid || nanoOperator());
+    }
+    function shopRequestParticipant(ownerId, shopId) {
+      return requestAccess()
+        && (ownerId == request.auth.uid || (shopId == 'nano' ? nanoOperator() : shopStaff(shopId)));
     }
     function threadAccess(parent, id) {
       return signedIn() && (parent == 'orders' || parent == 'serviceRequests')
-        && participant(get(/databases/$(database)/documents/$(parent)/$(id)).data.ownerId);
+        && shopRequestParticipant(get(/databases/$(database)/documents/$(parent)/$(id)).data.ownerId,'nano');
     }
     function verifiedPickup(parent, id) {
-      return getAfter(/databases/$(database)/documents/$(parent)/$(id)/pickup/proof).data.verifiedAt == request.time;
+      return getAfter(/databases/$(database)/documents/$(parent)/$(id)/pickup/proof).data.verifiedAt == request.time
+        && getAfter(/databases/$(database)/documents/$(parent)/$(id)/pickup/payment).data.paidAt == request.time;
+    }
+    function pickupPayment(kind, before, payment) {
+      let review = before.get('review',null);
+      let finalQuote = review == null ? null : review.get('quote',null);
+      let total = kind == 'orders' ? (finalQuote == null ? before.estimatedCost : finalQuote) : before.quote;
+      return readyForPickup(kind, before.status)
+        && payment.keys().hasOnly(['amount','paidAt','staffId'])
+        && payment.paidAt == request.time && payment.staffId == request.auth.uid
+        && payment.amount is int && payment.amount > 0 && payment.amount <= 200000000
+        && payment.amount == total;
     }
     function validPickupCode(code) {
       return code is string && code.matches('^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$');
@@ -385,10 +419,10 @@ service cloud.firestore {
       }
 
       // The customer sees the code. The shop learns whether it matches during collection.
-      allow get: if signedIn() && validParent()
+      allow get: if requestAccess() && validParent()
         && (record == 'secret' && requestBefore().ownerId == request.auth.uid
           || record == 'payment' && participant(requestBefore().ownerId));
-      allow create: if signedIn() && validParent()
+      allow create: if requestAccess() && validParent()
         && (record == 'secret' && requestBefore().ownerId == request.auth.uid
           && readyForPickup(parent, requestBefore().status)
           && request.resource.data.keys().hasOnly(['code'])
@@ -401,10 +435,7 @@ service cloud.firestore {
           && validPickupCode(request.resource.data.code)
           && request.resource.data.code == get(/databases/$(database)/documents/$(parent)/$(id)/pickup/secret).data.code
         || record == 'payment' && nanoOperator() && requestAfter().status == 'Completed'
-          && request.resource.data.keys().hasOnly(['amount','paidAt','staffId'])
-          && request.resource.data.paidAt == request.time && request.resource.data.staffId == request.auth.uid
-          && request.resource.data.amount is int
-          && request.resource.data.amount > 0 && request.resource.data.amount <= 200000000);
+          && pickupPayment(parent,requestBefore(),request.resource.data));
     }
     match /{parent}/{id}/messages/{messageId} {
       allow read: if threadAccess(parent, id);
@@ -428,15 +459,15 @@ service cloud.firestore {
         return (nanoOperator() && keys.hasOnly(['shopAt']) && d.shopAt == request.time
           || !nanoOperator() && keys.hasOnly(['customerAt']) && d.customerAt == request.time);
       }
-      allow read: if participant(resource.data.ownerId);
+      allow read: if shopRequestParticipant(resource.data.ownerId,'nano');
       allow create: if validActivity(request.resource.data)
         && validRoleChange(request.resource.data, request.resource.data.keys().toSet().difference(['kind','id','ownerId'].toSet()));
       allow update: if validActivity(request.resource.data)
         && validRoleChange(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
     }
     match /users/{uid}/threadReads/{key} {
-      allow read: if signedIn() && request.auth.uid == uid;
-      allow create, update: if signedIn() && request.auth.uid == uid
+      allow read: if signedIn() && !admin() && request.auth.uid == uid;
+      allow create, update: if signedIn() && !admin() && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['seenAt'])
         && request.resource.data.seenAt == request.time;
     }
@@ -459,35 +490,52 @@ service cloud.firestore {
       return ['pvc-id','print-edit','photocopy','bookbind','scan','tarpapel',
         'school-supplies','laminate','rush-id','vellum-magazine','tarpaulin','brochure-booklet'];
     }
-    function servicePrice(catalog, id) {
-      let price = catalog.get(id,0);
+    function servicePrice(price) {
       return price is int && price >= 0 && price <= 1000000;
     }
     function validServiceCatalog(catalog) {
-      return catalog is map && catalog.keys().hasOnly(serviceKeys())
-        && servicePrice(catalog,'pvc-id')
-        && servicePrice(catalog,'print-edit')
-        && servicePrice(catalog,'photocopy')
-        && servicePrice(catalog,'bookbind')
-        && servicePrice(catalog,'scan')
-        && servicePrice(catalog,'tarpapel')
-        && servicePrice(catalog,'school-supplies')
-        && servicePrice(catalog,'laminate')
-        && servicePrice(catalog,'rush-id')
-        && servicePrice(catalog,'vellum-magazine')
-        && servicePrice(catalog,'tarpaulin')
-        && servicePrice(catalog,'brochure-booklet');
+      let prices = catalog.values().concat([0,0,0,0,0,0,0,0,0,0,0,0]);
+      return catalog.keys().hasOnly(serviceKeys())
+        && servicePrice(prices[0]) && servicePrice(prices[1]) && servicePrice(prices[2])
+        && servicePrice(prices[3]) && servicePrice(prices[4]) && servicePrice(prices[5])
+        && servicePrice(prices[6]) && servicePrice(prices[7]) && servicePrice(prices[8])
+        && servicePrice(prices[9]) && servicePrice(prices[10]) && servicePrice(prices[11]);
     }
-    function offersServiceAt(path, serviceId) {
-      return !exists(path) || !get(path).data.keys().hasAny(['serviceCatalog'])
-        || get(path).data.serviceCatalog.keys().hasAny([serviceId]);
+    function customServiceId(serviceId) {
+      return serviceId is string && serviceId.matches('^custom-[1-8]$');
+    }
+    function validCustomService(item) {
+      let name = item.name;
+      return item.keys().size() == 2 && name is string && name.size() <= 60
+        && name.matches('(?s).*[^[:space:]].*') && servicePrice(item.price);
+    }
+    function validCustomServices(custom) {
+      let unusedSlot = {'name':'Unused','price':0};
+      return custom is map && custom.keys().hasOnly(['custom-1','custom-2','custom-3','custom-4',
+        'custom-5','custom-6','custom-7','custom-8'])
+        && validCustomService(custom.get('custom-1',unusedSlot))
+        && validCustomService(custom.get('custom-2',unusedSlot))
+        && validCustomService(custom.get('custom-3',unusedSlot))
+        && validCustomService(custom.get('custom-4',unusedSlot))
+        && validCustomService(custom.get('custom-5',unusedSlot))
+        && validCustomService(custom.get('custom-6',unusedSlot))
+        && validCustomService(custom.get('custom-7',unusedSlot))
+        && validCustomService(custom.get('custom-8',unusedSlot));
+    }
+    function offersServiceAt(path, serviceId, label) {
+      return customServiceId(serviceId)
+        ? exists(path) && get(path).data.get('customServices',{}).get(serviceId,{}).get('name',null) == label
+        : !exists(path) || !get(path).data.keys().hasAny(['serviceCatalog'])
+          || get(path).data.serviceCatalog.keys().hasAny([serviceId]);
     }
     function validService(d) {
-      return d.keys().hasOnly(['ownerId','customerName','service','quantity','details','size',
+      return d.keys().hasOnly(['ownerId','customerName','service','serviceLabel','quantity','details','size',
         'sides','design','designBack','status','quote','pickup','createdAt','updatedAt','version'])
         && d.ownerId == request.auth.uid
         && d.customerName is string && d.customerName.size() >= 1 && d.customerName.size() <= 200
-        && d['service'] in serviceKeys()
+        && (d['service'] in serviceKeys() && d['service'] != 'school-supplies' && d.get('serviceLabel',null) == null
+          || customServiceId(d['service']) && d.get('serviceLabel',null) is string
+            && d.serviceLabel.size() > 0 && d.serviceLabel.size() <= 60)
         && d.quantity is int && d.quantity >= 1 && d.quantity <= 1000
         && d.details is string && d.details.size() <= 1000
         && d.size is string && d.size.size() <= 120
@@ -516,12 +564,12 @@ service cloud.firestore {
         && sameQuote(before, after);
     }
     match /serviceRequests/{id} {
-      allow get: if signedIn() && (!exists(/databases/$(database)/documents/serviceRequests/$(id))
+      allow get: if requestAccess() && (!exists(/databases/$(database)/documents/serviceRequests/$(id))
         || participant(resource.data.ownerId));
       allow list: if participant(resource.data.ownerId);
-      allow create: if signedIn() && !nanoOperator() && accepting()
+      allow create: if requestAccess() && !nanoOperator() && accepting()
         && id.matches('^service-[a-f0-9-]{36}$') && validService(request.resource.data)
-        && offersServiceAt(/databases/$(database)/documents/shopSettings/current, request.resource.data['service']);
+        && offersServiceAt(/databases/$(database)/documents/shopSettings/current, request.resource.data['service'], request.resource.data.get('serviceLabel',null));
       allow update: if participant(resource.data.ownerId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','quote','pickup','quoteDetails','updatedAt','version'])
         && request.resource.data.updatedAt == request.time && request.resource.data.version == resource.data.version + 1
@@ -572,24 +620,63 @@ service cloud.firestore {
         && available.hasOnly(papers) && out.hasOnly(papers) && !available.hasAny(out)
         && available.size() == available.toSet().size() && out.size() == out.toSet().size();
     }
-    function validSettings(d) {
-      return d.keys().hasAll(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version'])
-        && d.keys().hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock','archived','serviceCatalog'])
-        && d.name is string && d.name.size() >= 2 && d.name.size() <= 100
-        && d.address is string && d.address.size() >= 2 && d.address.size() <= 300
-        && d.pickupHours is string && d.pickupHours.size() >= 2 && d.pickupHours.size() <= 200
-        && d.get('contactEmail','') is string && d.get('contactEmail','').size() <= 254
-        && (d.get('contactEmail','') == '' || d.contactEmail.matches('^[^ @]+@[^ @]+[.][^ @]+$'))
-        && d.get('facebookUrl','') is string && d.get('facebookUrl','').size() <= 2048
-        && (d.get('facebookUrl','') == '' || d.facebookUrl.matches('^https://(www[.]|m[.])?(facebook[.]com|fb[.]com)(/[^ ]*)?$'))
-        && d.get('ratesConfirmed',false) is bool
-        && (d.get('pickupSchedule',null) == null || validSchedule(d.pickupSchedule))
-        && (!d.keys().hasAny(['paperStock']) || validPaperStock(d.paperStock))
-        && (!d.keys().hasAny(['serviceCatalog']) || validServiceCatalog(d.serviceCatalog))
-        && d.acceptingOrders is bool && validRates(d.rates)
-        && d.get('archived',false) is bool
-        && (!d.get('archived',false) || d.acceptingOrders == false)
+    function shopText(value, max) {
+      return value is string && value.size() >= 2 && value.size() <= max;
+    }
+    function shopEmail(email) {
+      return email is string && email.size() <= 254
+        && (email == '' || email.matches('^[^ @]+@[^ @]+[.][^ @]+$'));
+    }
+    function shopFacebook(facebook) {
+      return facebook is string && facebook.size() <= 2048
+        && (facebook == '' || facebook.matches('^https://(www[.]|m[.])?(facebook[.]com|fb[.]com)(/[^ ]*)?$'));
+    }
+    function catalogMatchesProfile(d, shopId) {
+      let catalog = getAfter(/databases/$(database)/documents/shopServiceCatalogs/$(shopId)).data;
+      return catalog.version == d.version && catalog.customServices == d.get('customServices',{});
+    }
+    function validSettings(d, changed, shopId) {
+      let keys = d.keys();
+      let schedule = d.get('pickupSchedule',null);
+      let archived = d.get('archived',false);
+      return keys.hasAll(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version'])
+        && keys.hasOnly(['name','address','pickupHours','acceptingOrders','rates','retentionDays','version','contactEmail','facebookUrl','ratesConfirmed','pickupSchedule','paperStock','archived','serviceCatalog','customServices'])
+        && (!changed.hasAny(['name']) || shopText(d.name,100))
+        && (!changed.hasAny(['address']) || shopText(d.address,300))
+        && (!changed.hasAny(['pickupHours']) || shopText(d.pickupHours,200))
+        && (!changed.hasAny(['contactEmail']) || shopEmail(d.get('contactEmail','')))
+        && (!changed.hasAny(['facebookUrl']) || shopFacebook(d.get('facebookUrl','')))
+        && (!changed.hasAny(['ratesConfirmed']) || d.get('ratesConfirmed',false) is bool)
+        && (!changed.hasAny(['pickupSchedule']) || schedule == null || validSchedule(schedule))
+        && (!changed.hasAny(['paperStock']) || !keys.hasAny(['paperStock']) || validPaperStock(d.paperStock))
+        && (!changed.hasAny(['rates']) || validRates(d.rates))
+        && (!changed.hasAny(['serviceCatalog']) || validServiceCatalog(d.get('serviceCatalog',{})))
+        && (!changed.hasAny(['customServices']) || catalogMatchesProfile(d,shopId))
+        && d.acceptingOrders is bool && archived is bool && (!archived || d.acceptingOrders == false)
         && d.retentionDays in [0,7,14,30] && d.version is int;
+    }
+    function validSettingsCreate(d, shopId) {
+      return validSettings(d, d.keys().toSet(), shopId);
+    }
+    function validSettingsEdit(d, previous, shopId) {
+      return validSettings(d, d.diff(previous).affectedKeys(), shopId);
+    }
+    match /shopServiceCatalogs/{shopId} {
+      function matchesProfile(d, path) {
+        let next = getAfter(path).data;
+        return d.version == next.version
+          && d.version == (exists(path) ? get(path).data.version : 0) + 1
+          && d.customServices == next.get('customServices',{});
+      }
+      // Validate the catalog in its own write so a profile can save a full catalog atomically.
+      allow create, update: if (admin() || (shopId == 'nano' ? nanoOperator() : shopStaff(shopId)))
+        && request.resource.data.keys().hasOnly(['version','customServices'])
+        && request.resource.data.version is int
+        && (shopId == 'nano'
+          ? matchesProfile(request.resource.data,/databases/$(database)/documents/shopSettings/current)
+          : matchesProfile(request.resource.data,/databases/$(database)/documents/shops/$(shopId)))
+        && validCustomServices(request.resource.data.customServices);
+      allow read, delete: if false;
     }
     function preservesArchivedShop() {
       return !resource.data.get('archived',false) || request.resource.data.get('archived',false);
@@ -598,7 +685,7 @@ service cloud.firestore {
       return signedIn() && (!exists(/databases/$(database)/documents/shopStaff/$(request.auth.uid)) || admin());
     }
     match /queueStatus/{id} {
-      allow get: if signedIn() && id == 'current';
+      allow get: if requestAccess() && id == 'current';
       allow create: if id == 'current' && nanoOperator() && validQueueStatus(request.resource.data);
       allow update: if id == 'current' && nanoOperator() && validQueueStatus(request.resource.data)
         && request.resource.data.checkedAt > resource.data.checkedAt;
@@ -606,10 +693,10 @@ service cloud.firestore {
     }
     match /shopSettings/{id} {
       allow read: if id == 'current' && (canBrowseShops() || nanoOperator());
-      allow create: if nanoOperator() && id == 'current' && validSettings(request.resource.data)
+      allow create: if (admin() || nanoOperator()) && id == 'current' && validSettingsCreate(request.resource.data,'nano')
         && request.resource.data.version == 1 && (!request.resource.data.get('archived',false) || admin());
-      allow update: if nanoOperator() && id == 'current' && validSettings(request.resource.data)
-        && (admin() || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived']))
+      allow update: if (admin() ? true : nanoOperator() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived']))
+        && id == 'current' && validSettingsEdit(request.resource.data,resource.data,'nano')
         && preservesArchivedShop() && request.resource.data.version == resource.data.version + 1;
       allow delete: if false;
     }
@@ -640,16 +727,16 @@ service cloud.firestore {
         shopId == 'nano' && request.resource.data.keys().hasOnly(['name'])
           && request.resource.data.name == 'Nano Print Alangilan'
         || shopId.matches('^[a-f0-9-]{36}$')
-          && validSettings(request.resource.data) && request.resource.data.version == 1
+          && validSettingsCreate(request.resource.data,shopId) && request.resource.data.version == 1
           && request.resource.data.retentionDays == 0 && !request.resource.data.get('archived',false));
       allow update: if shopId != 'nano' &&
-        (admin() || (shopStaff(shopId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived'])))
-        && validSettings(request.resource.data) && preservesArchivedShop()
+        (admin() ? true : assignedToShop(shopId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['archived']))
+        && validSettingsEdit(request.resource.data,resource.data,shopId) && preservesArchivedShop()
         && request.resource.data.version == resource.data.version + 1 && request.resource.data.retentionDays == 0;
       match /orders/{orderId} {
-        allow get: if signedIn() && (!exists(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId))
+        allow get: if requestAccess() && (!exists(/databases/$(database)/documents/shops/$(shopId)/orders/$(orderId))
           || resource.data.ownerId == request.auth.uid || shopStaff(shopId));
-        allow list: if admin() || (signedIn() && (resource.data.ownerId == request.auth.uid || shopStaff(shopId)));
+        allow list: if shopRequestParticipant(resource.data.ownerId,shopId) && shopId != 'nano';
         allow create: if shopId != 'nano' && signedIn() && !admin() && !exists(/databases/$(database)/documents/shopStaff/$(request.auth.uid))
           && validScopedOrder(request.resource.data,orderId,shopId);
         allow update: if ownerCancels();
@@ -660,9 +747,9 @@ service cloud.firestore {
       }
       match /serviceRequests/{id} {
         function participant() {
-          return signedIn() && (resource.data.ownerId == request.auth.uid || shopStaff(shopId));
+          return requestAccess() && (resource.data.ownerId == request.auth.uid || shopStaff(shopId));
         }
-        allow get: if signedIn() && shopId != 'nano'
+        allow get: if requestAccess() && shopId != 'nano'
           && (!exists(/databases/$(database)/documents/shops/$(shopId)/serviceRequests/$(id)) || participant());
         allow list: if shopId != 'nano' && participant();
         allow create: if signedIn() && shopId != 'nano' && !admin()
@@ -670,12 +757,12 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/shops/$(shopId)).data.acceptingOrders == true
           && !get(/databases/$(database)/documents/shops/$(shopId)).data.get('archived',false)
           && id.matches('^service-[a-f0-9-]{36}$') && validService(request.resource.data)
-          && offersServiceAt(/databases/$(database)/documents/shops/$(shopId), request.resource.data['service']);
+          && offersServiceAt(/databases/$(database)/documents/shops/$(shopId), request.resource.data['service'], request.resource.data.get('serviceLabel',null));
         allow update: if participant()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','quote','pickup','quoteDetails','updatedAt','version'])
           && request.resource.data.updatedAt == request.time && request.resource.data.version == resource.data.version + 1
           && (request.resource.data.status != 'Completed'
-            || getAfter(/databases/$(database)/documents/shops/$(shopId)/serviceRequests/$(id)/pickup/proof).data.verifiedAt == request.time)
+            || verifiedScopedPickup('serviceRequests',id,shopId))
           && (shopStaff(shopId) && (quoteChange(resource.data, request.resource.data) || progressChange(resource.data, request.resource.data))
             || !shopStaff(shopId) && sameQuote(resource.data, request.resource.data)
               && ((resource.data.status == 'Quoted' && request.resource.data.status in ['Approved','Declined'])
@@ -685,7 +772,7 @@ service cloud.firestore {
         function participant() {
           let owner = get(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)).data.ownerId;
           return signedIn() && shopId != 'nano' && kind in ['orders','serviceRequests']
-            && owner is string && (owner == request.auth.uid || shopStaff(shopId));
+            && owner is string && shopRequestParticipant(owner,shopId);
         }
         allow read: if participant();
         allow create: if participant() && request.resource.data.senderId == request.auth.uid
@@ -699,7 +786,7 @@ service cloud.firestore {
         function before() { return get(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)).data; }
         function after() { return getAfter(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)).data; }
         function owner() { return before().ownerId == request.auth.uid; }
-        function validPickupScope() { return signedIn() && shopId != 'nano' && kind in ['orders','serviceRequests']; }
+        function validPickupScope() { return requestAccess() && shopId != 'nano' && kind in ['orders','serviceRequests']; }
         allow get: if validPickupScope() && (record == 'secret' && owner()
           || record == 'payment' && (owner() || shopStaff(shopId)));
         allow create: if validPickupScope() && (
@@ -712,15 +799,13 @@ service cloud.firestore {
             && validPickupCode(request.resource.data.code)
             && request.resource.data.code == get(/databases/$(database)/documents/shops/$(shopId)/$(kind)/$(id)/pickup/secret).data.code
           || record == 'payment' && shopStaff(shopId) && after().status == 'Completed'
-            && request.resource.data.keys().hasOnly(['amount','paidAt','staffId'])
-            && request.resource.data.paidAt == request.time && request.resource.data.staffId == request.auth.uid
-            && request.resource.data.amount is int && request.resource.data.amount > 0 && request.resource.data.amount <= 200000000);
+            && pickupPayment(kind,before(),request.resource.data));
       }
       match /threadActivity/{key} {
         function staff() { return shopStaff(shopId); }
         function validActivity(d) {
           let requestDoc = get(/databases/$(database)/documents/shops/$(shopId)/$(d.kind)/$(d.id)).data;
-          return signedIn() && d.keys().hasOnly(['kind','id','ownerId','messageId','serviceVersion','shopAt','customerAt'])
+          return requestAccess() && d.keys().hasOnly(['kind','id','ownerId','messageId','serviceVersion','shopAt','customerAt'])
             && shopId != 'nano' && d.kind in ['orders','serviceRequests'] && key == d.kind + '--' + d.id
             && requestDoc.ownerId == d.ownerId && (staff() || d.ownerId == request.auth.uid);
         }
@@ -742,7 +827,7 @@ service cloud.firestore {
             ? keys.hasOnly(['shopAt','messageId']) && d.shopAt == request.time
             : keys.hasOnly(['customerAt','messageId']) && d.customerAt == request.time);
         }
-        allow read: if signedIn() && (staff() || resource.data.ownerId == request.auth.uid);
+        allow read: if shopRequestParticipant(resource.data.ownerId,shopId);
         allow create: if validActivity(request.resource.data)
           && validTimestamp(request.resource.data, request.resource.data.keys().toSet().difference(['kind','id','ownerId'].toSet()));
         allow update: if validActivity(request.resource.data)
@@ -759,7 +844,7 @@ service cloud.firestore {
         allow update: if shopStaff(shopId) && request.resource.data.last == resource.data.last + 1 && validCounter(request.resource.data);
       }
       match /queueStatus/{id} {
-        allow get: if signedIn() && id == 'current';
+        allow get: if requestAccess() && id == 'current';
         allow create: if shopStaff(shopId) && id == 'current' && validQueueStatus(request.resource.data);
         allow update: if shopStaff(shopId) && id == 'current' && validQueueStatus(request.resource.data)
           && request.resource.data.checkedAt > resource.data.checkedAt;

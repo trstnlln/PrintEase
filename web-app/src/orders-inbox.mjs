@@ -1,6 +1,6 @@
-import { collection, doc, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
+import { collection, doc, getDocsFromServer, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
 import { millis, saveRead, scopedKey, threadKey, watchActivity, watchReads } from "./order-activity.mjs";
-import { defaultShop, validateOptions } from "./model.mjs";
+import { defaultShop, timeout, validateOptions } from "./model.mjs";
 import { shopPath } from "./shop-scope.mjs";
 
 export function statusAlert(order) {
@@ -74,17 +74,22 @@ export class OrdersInbox {
     };
     const orders = collection(db, ...shopPath(shopId, "orders"));
     const own = query(orders, where("ownerId", "==", session.uid), orderBy("createdAt", "desc"), limit(500));
+    entry.orderQuery = own;
+    entry.readOrders = update(snapshot => {
+      entry.revision = (entry.revision || 0) + 1;
+      entry.orders = snapshot.docs.flatMap(row => {
+        const order = row.data();
+        try { validateOptions(order.options); } catch { return []; }
+        return [{ ...order, id: row.id }];
+      });
+      entry.loading = false;
+      entry.error = false;
+      entry.limited = snapshot.size === 500;
+      entry.cached = snapshot.metadata.fromCache;
+    });
     const stops = [
-      onSnapshot(own, { includeMetadataChanges: true }, update(snapshot => {
-        entry.orders = snapshot.docs.flatMap(row => {
-          const order = row.data();
-          try { validateOptions(order.options); } catch { return []; }
-          return [{ ...order, id: row.id }];
-        });
-        entry.loading = false;
-        entry.limited = snapshot.size === 500;
-        entry.cached = snapshot.metadata.fromCache;
-      }), update(() => { entry.loading = false; entry.error = true; })),
+      onSnapshot(own, { includeMetadataChanges: true }, entry.readOrders,
+        update(() => { entry.loading = false; entry.error = true; })),
       onSnapshot(doc(db, ...shopPath(shopId, "queueStatus", "current")),
         update(snapshot => { entry.queue = snapshot.data() ?? null; }), () => {})
     ];
@@ -98,6 +103,17 @@ export class OrdersInbox {
 
   remember(key, time) {
     if (time > (this.reads.get(key) || 0)) this.reads.set(key, time);
+  }
+
+  async refresh() {
+    const results = await Promise.allSettled([...this.scopes.values()].map(async entry => {
+      const revision = entry.revision;
+      const snapshot = await timeout(getDocsFromServer(entry.orderQuery), 10000);
+      if (entry.revision === revision) entry.readOrders(snapshot);
+    }));
+    if (results.some(result => result.status === "rejected")) {
+      throw new Error("Some orders could not refresh. Check your connection and try again.");
+    }
   }
 
   retry() {

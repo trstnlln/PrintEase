@@ -95,16 +95,24 @@ internal class NativePickup(context: Context) {
         id: String,
         input: String,
         version: Long?,
+        total: Long?,
         completeDemo: suspend () -> Unit,
     ) {
         val code = normalizePickupCode(input)
-        require(session.admin && isPickupCode(code)) {
+        require(session.admin && !session.manageShops && isPickupCode(code)) {
             "Enter the customer’s eight-character pickup code."
         }
         if (BuildConfig.DEMO) {
             val record = prefs.all.entries.firstOrNull { it.key.startsWith(key(kind, id, "code/")) }
             require(record?.value == code) { "The pickup code did not match." }
+            val amount = requireNotNull(total).also { require(it in 1L..200000000L) }
             completeDemo()
+            val key = key(kind, id, "payment")
+            prefs.edit()
+                .putLong("$key/amount", amount)
+                .putLong("$key/time", System.currentTimeMillis())
+                .apply()
+            changes.value++
             return
         }
         val target = db.document("$kind/$id")
@@ -142,6 +150,16 @@ internal class NativePickup(context: Context) {
                             "staffId" to session.uid,
                         ),
                     )
+                    val amount = if (kind == "orders")
+                        snapshot.getLong("review.quote") ?: snapshot.getLong("estimatedCost")
+                    else snapshot.getLong("quote")
+                    require(amount != null && amount in 1L..200000000L) {
+                        "This request has no valid total to record at pickup."
+                    }
+                    tx.set(
+                        ref(kind, id, "payment"),
+                        mapOf("amount" to amount, "paidAt" to FieldValue.serverTimestamp(), "staffId" to session.uid),
+                    )
                     tx.update(target, updates)
                 }
                 .await()
@@ -177,39 +195,7 @@ internal class NativePickup(context: Context) {
         }
     }
 
-    suspend fun recordPayment(session: Session, kind: String, id: String, amount: Long) {
-        require(session.admin && amount in 1L..200000000L) {
-            "Enter the amount received in whole pesos."
-        }
-        if (BuildConfig.DEMO) {
-            val key = key(kind, id, "payment")
-            val previous = prefs.getLong("$key/amount", 0)
-            check(previous == 0L || previous == amount) { "Payment is already recorded." }
-            if (previous == 0L)
-                prefs
-                    .edit()
-                    .putLong("$key/amount", amount)
-                    .putLong("$key/time", System.currentTimeMillis())
-                    .apply()
-            changes.value++
-        } else {
-            val record = ref(kind, id, "payment")
-            db.runTransaction { tx ->
-                    val previous = tx.get(record).getLong("amount")
-                    check(previous == null || previous == amount) { "Payment is already recorded." }
-                    if (previous == null)
-                        tx.set(
-                            record,
-                            mapOf(
-                                "amount" to amount,
-                                "paidAt" to FieldValue.serverTimestamp(),
-                                "staffId" to session.uid,
-                            ),
-                        )
-                }
-                .await()
-        }
-    }
+
 }
 
 @Composable
@@ -260,19 +246,7 @@ internal fun PickupPanel(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     if (record.paidAt > 0) Text(formatDate(record.paidAt))
-                } else {
-                    Text("Payment has no recorded amount yet.")
-                    if (session.admin)
-                        PressButton(
-                            onClick = {
-                                input = total?.takeIf { it > 0 }?.toString().orEmpty()
-                                dialog = true
-                            },
-                            enabled = canEdit && !busy,
-                        ) {
-                            Text("Record payment")
-                        }
-                }
+                } else Text("No payment record for this pickup.")
             }
             session.admin -> {
                 Text("Collection", style = MaterialTheme.typography.titleLarge)
@@ -300,31 +274,23 @@ internal fun PickupPanel(
                 PressTextButton({ retry++ }) { Text("Retry") }
             }
     }
-    if (dialog)
+    if (dialog && ready)
         AlertDialog(
             onDismissRequest = { if (!busy) dialog = false },
-            title = { Text(if (completed) "Record counter payment" else "Verify collection") },
+            title = { Text("Verify collection") },
             text = {
                 androidx.compose.foundation.layout.Column {
-                    if (completed) Text("Enter the amount already received from the customer.")
-                    else
-                        Text(
-                            "Ask the customer for the eight-character code shown on their request."
-                        )
+                    Text("Ask for the pickup code after collecting payment. Confirming records it.")
                     OutlinedTextField(
                         input,
                         {
                             input = it.take(12)
                             failure = null
                         },
-                        label = { Text(if (completed) "Amount received (₱)" else "Pickup code") },
+                        label = { Text("Pickup code") },
                         enabled = !busy,
                         singleLine = true,
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType =
-                                    if (completed) KeyboardType.Number else KeyboardType.Text
-                            ),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                     )
                     failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -335,10 +301,7 @@ internal fun PickupPanel(
                         busy = true
                         scope.launch {
                             try {
-                                if (completed) {
-                                    pickup.recordPayment(session, kind, id, input.toLong())
-                                } else
-                                    pickup.verify(session, kind, id, input, version, completeDemo)
+                                pickup.verify(session, kind, id, input, version, total, completeDemo)
                                 dialog = false
                             } catch (error: CancellationException) {
                                 throw error
@@ -349,15 +312,9 @@ internal fun PickupPanel(
                             }
                         }
                     },
-                    enabled =
-                        !busy &&
-                            if (completed) (input.toLongOrNull() ?: 0) in 1L..200000000L
-                            else isPickupCode(normalizePickupCode(input)),
+                    enabled = !busy && isPickupCode(normalizePickupCode(input)),
                 ) {
-                    Text(
-                        if (busy) "Please wait…"
-                        else if (completed) "Record payment" else "Confirm collection"
-                    )
+                    Text(if (busy) "Please wait…" else "Confirm collection")
                 }
             },
             dismissButton = {

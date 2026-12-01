@@ -54,12 +54,15 @@ node_modules/
 .env.*
 *-service-account.json
 service-account*.json
+*-firebase-adminsdk-*.json
 
 # Native Android local state
 .gradle/
 **/build/
 local.properties
-app/google-services.json
+google-services.json
+*.apk
+*.aab
 *.jks
 *.keystore
 captures/

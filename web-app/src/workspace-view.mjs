@@ -1,3 +1,4 @@
+import { canUseMessages } from "./order-activity.mjs";
 import { MAX_FILE_MB, defaultShop, escapeHtml as e, pesos } from "./model.mjs";
 import { shopCard } from "./shop-card.mjs";
 import { brand, button, icon, themeToggle } from "./ui.mjs";
@@ -16,15 +17,15 @@ function shell(s, content) {
   const session = s.session;
   const nav = [
     ["home", "Home", "home"],
-    ["orders", session.admin ? "Queue" : "Orders", "orders"],
+    session.manageShops ? ["shops", "Print shops", "store"] : ["orders", session.admin ? "Queue" : "Orders", "orders"],
     ["account", "Account", "account"]
   ];
   const active = {
     "print-shop": "orders", request: "orders", detail: "orders", history: "orders", "order-messages": "orders",
-    services: "orders", "service-new": "orders", "service-detail": "orders",
-    settings: "account", shops: session.admin ? "account" : "home"
+    services: "orders", "service-new": "orders", "service-detail": "orders", messages: "orders",
+    settings: "account", shops: session.manageShops ? "shops" : session.admin ? "account" : "home"
   }[s.route] || s.route;
-  const section = { detail: "Order details", request: "New print request", shops: "Print shops", "print-shop": "Choose a print shop" }[s.route]
+  const section = { detail: "Order details", request: "New print request", shops: "Print shops", "print-shop": "Choose a print shop", messages: "Messages" }[s.route]
     || nav.find(([route]) => route === s.route)?.[1] || "Home";
   const role = session.manageShops ? "PrintEase Admin" : session.admin ? "Shop Staff" : "";
   const manageShops = session.manageShops && s.shopsAvailable;
@@ -53,18 +54,20 @@ function shell(s, content) {
         </div><button class="icon-button" data-action="sign-out" aria-label="Sign out" ${s.busy ? "disabled" : ""}>${icon("logout")}</button></div>
       </div>
     </aside>
-    <div class="workspace">
-      <header class="topbar">${brand()}
+    <header class="topbar">${brand()}
         <div class="breadcrumb">Your workspace ${icon("right")} <b>${section}</b></div>
         <div class="top-actions">${themeToggle()}
+          ${session.admin && canUseMessages(session) ? `<a class="icon-button message-shortcut" href="#messages" aria-label="Messages${unread ? `, ${unread} unread` : ""}" title="Messages">${icon("message")}<span class="message-shortcut-label">Messages</span>${unread ? `<span class="nav-count" aria-hidden="true">${unread > 99 ? "99+" : unread}</span>` : ""}</a>` : ""}
           ${s.mode === "demo" ? '<span class="badge">DEMO</span>' :
             `<span class="small row online-label"><span class="dot ${s.online ? "" : "offline-dot"}"></span>${s.online ? "Connected" : "Offline"}</span>`}
           ${avatar(session)}
           <button class="icon-button" data-action="sign-out" aria-label="Sign out" ${s.busy ? "disabled" : ""}>${icon("logout")}</button>
         </div>
-      </header>
+    </header>
+    <p class="pull-refresh-status" role="status" ${s.refreshing ? "" : "hidden"}>${s.refreshing ? "Refreshing…" : ""}</p>
+    <div class="workspace">
       <main id="main" tabindex="-1" class="main ${s.route === "request" ? "request-page" :
-        s.route === "home" && !session.admin ? "customer-home" : ""}">${content}</main>
+        s.route === "detail" ? "order-detail-page" : s.route === "home" && !session.admin ? "customer-home" : ""}">${content}</main>
     </div>
     <nav class="bottom-nav" aria-label="Mobile navigation">${navigation(true)}</nav>
   </div>`;

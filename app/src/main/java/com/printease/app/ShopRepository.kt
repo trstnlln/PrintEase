@@ -19,7 +19,7 @@ interface ShopRepository {
 
     fun signOut()
 
-    fun refresh() {}
+    suspend fun refresh() {}
 
     suspend fun submit(
         id: String,

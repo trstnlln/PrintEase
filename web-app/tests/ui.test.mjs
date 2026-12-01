@@ -45,6 +45,52 @@ test('customers can choose another accepting shop when starting a request from a
  assert.equal(app.s.shopId,id);
  assert.match(document.querySelector('.page-title').textContent,/Send to Gigaprint Alangilan Batangas/);
 });
+test('pull to refresh works on signed-in screens and preserves navigation and draft state', async t => {
+ const app = await setup(t);
+ await app.backend.login(false);
+ window.happyDOM.setViewport({width: 360, height: 800});
+ const originalDraft = app.s.draft;
+ let requests = 0, resolveRefresh;
+ app.backend.refresh = () => {
+  requests++;
+  return new Promise(resolve => { resolveRefresh = resolve; });
+ };
+
+ function touch(type, x, y, ended = false) {
+  const event = new window.Event(type, {bubbles: true, cancelable: true});
+  Object.defineProperty(event, 'touches', {value: ended ? [] : [{identifier: 1, clientX: x, clientY: y}]});
+  document.querySelector('.workspace').dispatchEvent(event);
+  return event;
+ }
+
+ function pull(x = 120, y = 300) {
+  touch('touchstart', 120, 200);
+  const move = touch('touchmove', x, y);
+  touch('touchend', x, y, true);
+  return move.defaultPrevented;
+ }
+
+ for (const route of ['home', 'orders', 'account', 'request', 'detail', 'history']) {
+  app.go(route, route === 'detail' ? app.s.orders[0].id : '');
+  const before = requests;
+  assert.equal(pull(120, 230), true);
+  assert.equal(pull(240, 220), false);
+  document.querySelector('.workspace').scrollTop = 80;
+  assert.equal(pull(), false);
+  assert.equal(requests, before);
+  document.querySelector('.workspace').scrollTop = 0;
+  assert.equal(pull(), true);
+  assert.equal(requests, before + 1);
+  assert.match(document.querySelector('.pull-refresh-status').textContent,/Refreshing/);
+  assert.equal(pull(), false);
+  resolveRefresh();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(app.s.route, route);
+  assert.equal(app.s.draft === originalDraft, true);
+  assert.equal(document.querySelector('.pull-refresh-status').hidden, true);
+ }
+});
+
 test('mobile navigation stays on request pages and refreshes preserve the workspace scroll', async t => {
  const app = await setup(t);
  await app.backend.login(false);
@@ -206,7 +252,7 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
  const mapUrl='https://maps.app.goo.gl/ShopExample';
  app.s.shopsAvailable=true;
  app.backend.shops=async()=>[
-  {...app.s.settings,id,name:'Rehearsal Print Shop',media:{mapUrl,photoVersion:'test-photo'}},
+  {...app.s.settings,id,name:'Rehearsal Print Shop',serviceCatalog:{scan:25,'school-supplies':0},media:{mapUrl,photoVersion:'test-photo'}},
   {...app.s.settings,id:'archived',name:'Closed Print Shop',archived:true,acceptingOrders:false}
  ];
  app.backend.selectShop=async shopId=>{assert.equal(shopId,id); app.s.shopId=shopId;};
@@ -215,7 +261,8 @@ test('customer Home lists shops with photos and Maps links and can switch shops 
  const section=()=>document.querySelector('.home-shops');
  assert.match(section().textContent,/Nano Print Alangilan/);
  assert.match(section().textContent,/Rehearsal Print Shop/);
- assert.doesNotMatch(section().textContent,/Closed Print Shop/);
+ assert.doesNotMatch(section().textContent,/Closed Print Shop|School supplies/);
+ assert.match(section().textContent,/Scan · From ₱25\.00/);
  assert.equal(document.querySelectorAll('.customer-home .shop-card').length,2);
  assert.ok(section().querySelector('.shop-logo'));
  assert.equal(section().querySelector('.shop-photo').getAttribute('src'),`/api/shop-media/${id}?v=test-photo`);
@@ -287,7 +334,7 @@ test('shop staff can edit their own profile and the platform admin can delete af
  const app=await setup(t);
  await app.backend.login(true);
  const id='aaaaaaaa-0000-4000-a000-aaaaaaaaaaaa';
- let shop={...app.s.settings,id,name:'Assigned Shop',version:1};
+ let shop={...app.s.settings,id,name:'Assigned Shop',version:1,serviceCatalog:{scan:25,'school-supplies':0}};
  app.s.shopsAvailable=true;
  app.s.shopId=id;
  app.s.settings=shop;
@@ -312,10 +359,16 @@ test('shop staff can edit their own profile and the platform admin can delete af
  const click=selector=>app.onClick({target:document.querySelector(selector),preventDefault(){}});
  await click('[data-action="edit-shop"]');
  const form=document.getElementById('edit-shop-form');
+ assert.match(form.textContent,/Shop services/);
+ assert.doesNotMatch(form.textContent,/School supplies/);
+ const price = form.querySelector('#edit-catalog-price-scan');
+ price.value = '40';
+ app.onInput({target:price});
  form.elements.namedItem('name').value='Renamed Shop';
  form.elements.namedItem('mapUrl').value='https://maps.app.goo.gl/EditedShop';
  await app.onSubmit({target:form,preventDefault(){}});
  assert.match(document.body.textContent,/Renamed Shop/);
+ assert.equal(shop.serviceCatalog.scan,40);
  app.s.session.manageShops=true;
  let archived=false;
  app.backend.archiveShop=async shopId=>{
@@ -343,7 +396,7 @@ test('admin settings persist, price quotes remain stable, and paused requests ca
 });
 test('shop details are escaped and pickup guidance consistently refers to shops near campus',async t=>{
  const app=await setup(t);await app.backend.login(false);
- assert.equal(document.querySelector('.shop-logo').getAttribute('src'),'/assets/nano-print-alangilan.jpg');
+ assert.equal(document.querySelector('.shop-logo img').getAttribute('src'),'/assets/nano-print-alangilan.jpg');
  app.s.settings.name='<img id="shop-xss" src=x>';app.render();
  assert.equal(document.querySelector('.shop-logo'),null);assert.equal(document.getElementById('shop-xss'),null);assert.doesNotMatch(document.body.textContent,/Campus Print Shop|campus print shop/);assert.match(document.body.textContent,/near campus/);
 });
@@ -532,14 +585,52 @@ test('a private, one-time pickup code and counter payment appear to their partic
  app.onInput({target:input});
  await click('collect-confirm');
  assert.equal(app.s.orders.find(o=>o.id==='sample-1042').status,'Completed');
- await click('pickup-payment');
- const form = document.getElementById('pickup-payment-form');
- form.elements.namedItem('amount').value = '150';
- await app.onSubmit({target:form,preventDefault(){}});
- assert.match(document.querySelector('.pickup-detail-card').textContent, /Paid at pickup/);
+ assert.equal(document.querySelector('[data-action="pickup-payment"]'),null);
+ await settle(() => document.querySelector('.pickup-detail-card')?.textContent.includes('Paid at pickup'));
  await app.backend.login(false);
  app.go('detail','sample-1042');
- await settle(() => document.querySelector('.pickup-detail-card')?.textContent.includes('₱150.00'));
+ await settle(() => document.querySelector('.pickup-detail-card')?.textContent.includes('₱48.00'));
+});
+
+test('staff history opens separately, filters closed orders, and loads older pages', async t => {
+ const app = await setup(t);
+ await app.backend.login(true);
+ const base = app.s.orders[0];
+ const createdAt = Date.UTC(2026, 11, 1, 4);
+ const archived = Array.from({length: 27}, (_, i) => ({
+  ...base, id: 'old-' + i, fileName: 'Archived ' + i + '.pdf',
+  createdAt: createdAt - i * 1000, status: ['Completed', 'Rejected', 'Cancelled'][i % 3]
+ }));
+ const active = {...base, id: 'live-job', fileName: 'Live job.pdf', status: 'Printing'};
+ app.baseOrders = app.s.orders = [active, ...archived];
+ app.go('orders');
+ assert.match(document.querySelector('a[href="#history"]').textContent, /History/);
+ assert.equal(document.querySelectorAll('#orders-list .order-card').length, 1);
+ assert.doesNotMatch(document.getElementById('orders-list').textContent, /Archived/);
+
+ app.go('history');
+ for (let i = 0; !app.history.searched && i < 30; i++) await new Promise(resolve => setTimeout(resolve, 0));
+ assert.equal(document.querySelector('h1').textContent, 'Print history');
+ assert.equal(document.querySelectorAll('.history-results a').length, 25);
+ assert.equal(document.querySelector('.history-results a').getAttribute('href'), '#detail/old-0/history');
+ assert.doesNotMatch(document.querySelector('.history-results').textContent, /Live job/);
+ const click = selector => app.onClick({target: document.querySelector(selector), preventDefault() {}});
+ await click('[data-action="history-more"]');
+ assert.equal(document.querySelectorAll('.history-results a').length, 27);
+ assert.equal(Boolean(document.querySelector('[data-action="history-more"]')), false);
+
+ history.replaceState(null, '', '#detail/old-26/history');
+ app.routeFromHash();
+ app.render();
+ assert.match(document.querySelector('[data-action="back"]').textContent, /Back to history/);
+ await click('[data-action="back"]');
+ assert.equal(document.querySelectorAll('.history-results a').length, 27);
+
+ const from = document.getElementById('history-from');
+ from.value = '2026-12-02';
+ app.onInput({target: from});
+ await app.onSubmit({target: document.getElementById('history-search'), preventDefault() {}});
+ assert.match(document.querySelector('.history-results').textContent, /No matching orders/);
 });
 
 test('order history can find a request by its full ID', async t => {
@@ -613,7 +704,12 @@ test("a quoted request shows the confirmed amount and approval action", async t 
   await app.backend.reviewOrder("sample-1043", "quote", -1, { quote:45, note:"Quote from the shop" });
   await app.backend.login(false);
   app.go("detail", "sample-1043");
-  assert.match(document.querySelector(".review-panel").textContent, /₱45\.00/);
+  const summary = document.querySelector(".customer-order-lead");
+  assert.match(summary.querySelector(".review-panel").textContent, /₱45\.00/);
+  assert.match(summary.textContent, /Quote from the shop/);
+  assert.ok(summary.querySelector('[data-action=decline-quote]'));
+  assert.equal(document.body.textContent.match(/₱45\.00/g).length, 1);
+  assert.equal(document.querySelector('[data-action=review-price]'), null);
   await app.onClick({ target:document.querySelector('[data-action=approve-quote]'), preventDefault() {} });
   await app.onClick({ target:document.querySelector('[data-action=confirm]'), preventDefault() {} });
   assert.equal(app.s.orders.find(o=>o.id==="sample-1043").review.stage, "approved");
@@ -765,46 +861,27 @@ test('scoped shop staff get the same queue shortcuts and service entry as Nano',
  assert.match(document.querySelector('.service-entry').textContent,/latest Firestore rules/);
  assert.equal(document.querySelector('.service-entry a'),null);
 });
-test('the platform queue picker switches shops and renders unassigned requests as view only',async t=>{
+test('PrintEase admins can manage both shops with the queue hidden',async t=>{
  const app=await setup(t);
  await app.backend.login(true);
- const style=document.createElement('style');
- style.textContent=await readFile(new URL('../dist/styles.css',import.meta.url),'utf8');
- document.head.append(style);
- const shopId='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
  app.s.session.manageShops=true;
- Object.assign(app.s,{shopsAvailable:true,adminQueueAvailable:true,shopId:''});
- const shop={...app.s.settings,id:shopId,name:'Gigaprint'};
+ app.s.shopsAvailable=true;
+ const id='bbbbbbbb-0000-4000-a000-bbbbbbbbbbbb';
+ const shop={...app.s.settings,id,name:'Gigaprint'};
  app.backend.shops=async()=>[shop];
- app.backend.selectAdminQueue=async id=>{
-  assert.equal(id,shopId);
-  Object.assign(app.s,{shopId,settings:shop});
-  Object.assign(app.s.session,{shopId,queueReadOnly:true});
- };
- app.go('orders');
- await new Promise(resolve=>setTimeout(resolve,0));
- for(const width of [1440,390]){
-  window.happyDOM.setViewport({width,height:900});
-  const actions=document.querySelector('.print-queue > .queue-actions');
-  assert.deepEqual([...actions.children].map(button=>button.textContent.trim()),[
-   'Find older orders','Shop details & rates'
-  ]);
-  assert.equal(window.getComputedStyle(actions).alignItems,'stretch');
-  assert.equal(window.getComputedStyle(actions.firstElementChild).marginBottom,'0px');
-  assert.ok(document.querySelector('.print-queue > .service-entry + .queue-requests > .list-toolbar'));
- }
- const picker=document.querySelector('#admin-queue-shop');
- assert.deepEqual([...picker.options].map(option=>option.value),['nano',shopId]);
- picker.value=shopId;
- await app.onInput({target:picker,type:'change'});
- assert.equal(document.activeElement.id,'admin-queue-shop');
- assert.equal(document.querySelector('.page-title .eyebrow').textContent,'Gigaprint');
- assert.match(document.querySelector('.queue-shop-picker').textContent,/View-only queue/);
- assert.ok(document.querySelector('.queue-view-row'));
- assert.equal(document.querySelector('.orders-list [data-action="order"]'),null);
- app.s.session.manageShops=false;
  app.render();
- assert.equal(document.querySelector('#admin-queue-shop'),null);
+ app.go('orders');
+ assert.equal(app.s.route,'home');
+ assert.equal(Boolean(document.querySelector('nav a[href="#orders"]')),false);
+ assert.ok(document.querySelector('nav a[href="#shops"]'));
+ history.replaceState(null,'','#orders');
+ app.routeFromHash();
+ assert.equal(app.s.route,'home');
+ app.go('shops');
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.ok(document.querySelector('[data-action="edit-shop"][data-id=""]'));
+ assert.ok(document.querySelector(`[data-action="edit-shop"][data-id="${id}"]`));
+ assert.equal(document.querySelector('.order-card'),null);
 });
 test('desktop queue keeps its selected PDF and filter when staff return from the request',async t=>{
  const app=await setup(t);
@@ -1052,15 +1129,25 @@ test('shop print opens the PC print dialog with selected pages and keeps Downloa
  };
  window.HTMLCanvasElement.prototype.getContext = () => context;
  window.HTMLCanvasElement.prototype.toBlob = callback => callback(new Blob(['page'], {type:'image/jpeg'}));
- window.HTMLImageElement.prototype.decode = async () => {};
+ document.documentElement.dataset.theme = 'dark';
  let printCalls = 0;
- window.print = () => {
-  printCalls++;
-  const job = document.getElementById('print-job');
-  assert.deepEqual([...job.querySelectorAll('img')].map(image => image.alt), ['PDF page 2','PDF page 3','PDF page 5']);
-  assert.match(document.head.querySelector('style[media="print"]').textContent, /size: 612pt 792pt/);
-  window.dispatchEvent(new window.Event('afterprint'));
+ const append = document.body.append.bind(document.body);
+ document.body.append = (...nodes) => {
+  append(...nodes);
+  for (const frame of nodes.filter(node => node.matches?.('iframe.print-frame'))) {
+   frame.contentWindow.HTMLImageElement.prototype.decode = async () => {};
+   frame.contentWindow.print = () => {
+    printCalls++;
+    const printDocument = frame.contentDocument;
+    assert.deepEqual([...printDocument.querySelectorAll('img')].map(image => image.alt), ['PDF page 2','PDF page 3','PDF page 5']);
+    assert.match(printDocument.head.textContent, /size: 612pt 792pt/);
+    assert.match(printDocument.head.textContent, /size: 792pt 612pt/);
+    assert.equal(document.querySelector('style[media="print"]'), null);
+    assert.equal(document.documentElement.dataset.theme, 'dark');
+   };
+  }
  };
+ window.print = () => assert.fail('Only the print document should open the dialog');
  const loading = app.onClick({target:document.querySelector('[data-action="order-preview"]'),preventDefault(){}});
  const print = document.querySelector('[data-action="preview-print"]');
  assert.equal(print.disabled, true);
@@ -1069,7 +1156,7 @@ test('shop print opens the PC print dialog with selected pages and keeps Downloa
   numPages: 6,
   async getPage(number) {
    return {
-    getViewport: () => ({width: 612, height: 792}),
+    getViewport: () => number === 3 ? {width: 792, height: 612} : {width: 612, height: 792},
     render() { rendered.push(number); return {promise: Promise.resolve(), cancel() {}}; }
    };
   },
@@ -1080,9 +1167,12 @@ test('shop print opens the PC print dialog with selected pages and keeps Downloa
  assert.equal(printCalls, 1);
  assert.deepEqual(rendered, [2,3,5]);
  assert.match(document.getElementById('print-job-status').textContent, /2 copies/);
- assert.equal(document.getElementById('print-job'), null);
+ await app.onClick({target:print,preventDefault(){}});
+ assert.equal(printCalls, 2);
+ assert.deepEqual(rendered, [2,3,5]);
  assert.equal(order.printedFiles?.length ?? 0, 0);
  app.closeModal();
+ assert.equal(document.querySelector("iframe.print-frame"), null);
  release(new Uint8Array());
  await loading;
 });
@@ -1108,7 +1198,7 @@ test('shop staff configure service availability and starting prices for customer
   await new Promise(resolve=>setTimeout(resolve,5));
  }
  const choice=document.getElementById('service-choice');
- assert.equal([...choice.options].some(option=>option.value==='pvc-id'),false);
+ assert.equal([...choice.options].some(option=>option.value==='pvc-id'||option.value==='school-supplies'),false);
  choice.value='scan';
  app.onInput({target:choice});
  assert.match(document.getElementById('service-request-form').textContent,/Starting price ₱25.00/);
@@ -1279,6 +1369,8 @@ test('a customer requests a PVC ID and exchanges messages and a quote with the s
  input('service-pickup-at', new Date(Date.now() + 32 * 3600000).toISOString().slice(0, 16));
  input('service-pickup', 'Friday after 2 PM');
  await submit('service-quote-form');
+ assert.match(document.getElementById('toast').textContent,/Quote sent/);
+ assert.match(document.querySelector('#service-quote-form [role="status"]').textContent,/Waiting for customer approval/);
  await app.backend.login(false);
  app.go('service-detail', service);
  await pause(() => document.querySelector('[data-next="Approved"]'));
@@ -1307,4 +1399,125 @@ test('a customer requests a PVC ID and exchanges messages and a quote with the s
  assert.match(document.body.textContent, /One more copy/);
  assert.deepEqual(senders(), ['Alex Reyes']);
  assert.doesNotMatch(document.body.textContent, /Yes, after 2 PM/);
+});
+
+test('a customer can request a custom add-on and staff can read it before quoting', async t => {
+ const app = await setup(t);
+ await app.backend.login(false);
+ app.go('request');
+ await app.pick(await selectedFile(2));
+ const id = app.s.draft.id;
+ const input = document.getElementById('addon-other');
+ input.value = '  Staple each set <separately>  ';
+ app.onInput({target:input});
+ assert.equal(document.getElementById('mobile-total').textContent,'Shop quote');
+ app.review();
+ assert.match(document.getElementById('modal-root').textContent,/Staple each set <separately>/);
+ await app.onClick({target:document.querySelector('[data-action=confirm]'),preventDefault(){}});
+ assert.equal(app.s.orders.find(order => order.id === id).review.otherAddon,'Staple each set <separately>');
+ await app.backend.login(true);
+ app.go('detail',id);
+ assert.match(document.querySelector('.review-panel').textContent,/Staple each set <separately>/);
+});
+
+test('online staff see customer messages in the workspace and get a live alert', async t => {
+ const app = await setup(t);
+ await app.backend.login(true);
+ await app.services.activityReady;
+ const order = app.s.orders[0];
+ app.services.receiveActivity([]);
+ app.services.receiveActivity([{kind:'orders',id:order.id,customerAt:Date.now()}]);
+ app.render();
+ assert.match(document.getElementById('toast').textContent,/New customer message/);
+ const shortcut = document.querySelector('.message-shortcut');
+ assert.match(shortcut.getAttribute('aria-label'),/1 unread/);
+ app.go('messages');
+ assert.match(document.querySelector('h1').textContent,/Messages/);
+ assert.ok(document.querySelector(`[href="#order-messages/${order.id}"]`));
+});
+
+test('PrintEase admins cannot open messages even when assigned to the shop', async t => {
+ const app = await setup(t);
+ await app.backend.login(true);
+ app.s.session.manageShops = true;
+ app.s.session.assignedShop = app.s.shopId || 'nano';
+ const order = app.s.orders[0];
+ app.render();
+ app.go('detail',order.id);
+ assert.equal(Boolean(document.querySelector('.message-shortcut')),false);
+ assert.equal(document.querySelector('a[href^="#order-messages/"]'),null);
+ app.go('messages');
+ assert.equal(app.s.route,'home');
+ app.go('order-messages',order.id);
+ assert.equal(app.s.route,'home');
+ history.replaceState(null,'',`#order-messages/${order.id}`);
+ app.routeFromHash();
+ app.render();
+ assert.equal(app.s.route,'home');
+ assert.equal(document.querySelector('.service-inbox'),null);
+ assert.deepEqual(app.services.unread,[]);
+ await assert.rejects(app.services.send(),/Only the customer and assigned shop staff/);
+
+ const id = 'service-existing';
+ await db.put('settings', {
+  id, ownerId:'demo-student', customerName:'Alex Reyes', service:'pvc-id',
+  quantity:1, status:'Submitted', version:0, updatedAt:Date.now()
+ });
+ await db.put('settings', {
+  id:'restricted-message', thread:'serviceRequests/' + id,
+  text:'Private message', senderId:'demo-student', senderRole:'Customer', createdAt:Date.now()
+ });
+ app.go('service-detail',id);
+ for (let i=0; i<20 && app.services.loading; i++) await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(app.s.route,'home');
+ assert.equal(document.getElementById('service-quote-form'),null);
+ assert.equal(document.getElementById('service-message-form'),null);
+ assert.deepEqual(app.services.messages,[]);
+ assert.doesNotMatch(document.body.textContent,/Private message/);
+});
+
+test('the next print job uses acceptance day and queue number', async t => {
+ const app = await setup(t);
+ await app.backend.login(true);
+ const order = {...app.s.orders[0], status:"Accepted"};
+ app.s.orders = [
+  { ...order,id:"today-first",fileName:"Today first.pdf",queue:1,queueDay:"2026-12-01" },
+  { ...order,id:"yesterday-ten",fileName:"Yesterday ten.pdf",queue:10,queueDay:"2026-11-30" },
+  { ...order,id:"yesterday-three",fileName:"Yesterday three.pdf",queue:3,queueDay:"2026-11-30" },
+  { ...order,id:"printing-job",fileName:"Running.pdf",status:"Printing" },
+  { ...order,id:"unapproved",fileName:"Waiting for quote.pdf",status:"Pending" }
+ ];
+ app.go("orders");
+ const sequence = document.querySelector(".queue-sequence");
+ assert.match(sequence.firstElementChild.textContent,/Printing now.*Running\.pdf/s);
+ assert.match(sequence.lastElementChild.textContent,/Next to print.*Queue #003.*Yesterday three\.pdf.*2 more waiting/s);
+ assert.doesNotMatch(sequence.textContent,/Waiting for quote/);
+ assert.equal(sequence.lastElementChild.querySelector("a").getAttribute("href"),"#detail/yesterday-three");
+});
+
+test('shop staff add a service with a price and customers request it by name',async t=>{
+ const app=await setup(t);
+ await app.backend.login(true);
+ app.go('settings');
+ await app.onClick({target:document.querySelector('[data-action="add-custom-service"]'),preventDefault(){}});
+ const name=document.getElementById('custom-1-name');
+ assert.equal(document.activeElement === name,true);
+ name.value='Poster mounting';
+ app.onInput({target:name});
+ const price=document.getElementById('custom-1-price');
+ price.value='35';
+ app.onInput({target:price});
+ await app.onSubmit({target:document.getElementById('shop-form'),preventDefault(){}});
+ assert.deepEqual(app.s.settings.customServices,{'custom-1':{name:'Poster mounting',price:35}});
+ await app.backend.login(false);
+ app.go('service-new');
+ for(let i=0;i<30&&!document.getElementById('service-choice');i++)await new Promise(resolve=>setTimeout(resolve,5));
+ const choice=document.getElementById('service-choice');
+ choice.value='custom-1';
+ app.onInput({target:choice});
+ assert.match(document.getElementById('service-request-form').textContent,/Starting price ₱35\.00/);
+ await app.onSubmit({target:document.getElementById('service-request-form'),preventDefault(){}});
+ assert.equal(app.s.route,'service-detail');
+ const id=app.s.selected;
+ assert.equal((await db.get('settings',id)).serviceLabel,'Poster mounting');
 });

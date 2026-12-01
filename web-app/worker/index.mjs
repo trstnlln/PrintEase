@@ -37,10 +37,14 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
  const value=(doc,name)=>doc?.fields?.[name];
  async function administrator(user){
   if(user.admin)return true;
-  const {response,data}=await firestore(user,'admins/'+encodeURIComponent(user.uid));return response.ok&&value(data,'enabled')?.booleanValue===true;
+  if(user.platformAdmin === undefined){
+   const {response,data}=await firestore(user,'admins/'+encodeURIComponent(user.uid));
+   user.platformAdmin=response.ok&&value(data,'enabled')?.booleanValue===true;
+  }
+  return user.platformAdmin;
  }
  async function nanoOperator(user){
-  if(await administrator(user))return true;
+  if(await administrator(user))return false;
   const {response,data}=await firestore(user,'shopStaff/'+encodeURIComponent(user.uid));
   return response.ok&&value(data,'shopId')?.stringValue===NANO_SHOP_ID;
  }
@@ -181,6 +185,7 @@ export function createWorker(assets={}, {fetchImpl=fetch,projectId=firebaseConfi
   if(path==='/api/status'&&request.method==='GET')return json({ready:!!env.BUCKET,documentStore:'hosted',maxBytes:LIMIT});
   if(!env.BUCKET)fail(503,'document/storage-not-ready','PDF storage is not ready yet. Keep your draft and try again later.');
   const user=await authorize(request);
+  if(await administrator(user))fail(403,'document/access-denied','Only customers and their shop staff can access request files.');
   const upload = /^\/api\/(?:shops\/(?<shopId>[a-f0-9-]{36})\/)?uploads\/(?:(?<orderId>[A-Za-z0-9_-]{1,128})\/)?(?<hash>[a-f0-9]{64})$/.exec(path);
   if (upload) {
    const { shopId, orderId, hash } = upload.groups;

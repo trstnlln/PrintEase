@@ -26,6 +26,7 @@ internal fun MessageThread(
     enhanced: Boolean,
     alert: DeskAlert?,
 ) {
+    if (session.manageShops) return
     val customer =
         customerName.trim().ifBlank {
             if (session.admin) "Customer" else session.name.trim().ifBlank { "Customer" }
@@ -44,7 +45,7 @@ internal fun MessageThread(
     }
     LaunchedEffect(id, session.uid, parent, pageSize) {
         desk
-            .messages(parent, id, pageSize)
+            .messages(session, parent, id, pageSize)
             .catch { error = deskError(it) }
             .collect { messages = it }
     }
